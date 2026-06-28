@@ -57,7 +57,7 @@ def _all_stock_codes(conn: sqlite3.Connection) -> list[tuple[str, int]]:
     ).fetchall()
     result = []
     for (code,) in rows:
-        market = 1 if code.startswith(("6", "68")) else 0
+        market = 1 if code.startswith(("5", "6", "68")) else 0
         result.append((code, market))
     return result
 
@@ -170,7 +170,11 @@ def sync_stock_list(conn: sqlite3.Connection) -> int:
     conn.execute("CREATE TABLE IF NOT EXISTS stock_list (code TEXT PRIMARY KEY, name TEXT)")
     conn.execute("DELETE FROM stock_list")
     for _, row in df.iterrows():
-        conn.execute("INSERT OR REPLACE INTO stock_list VALUES (?,?)", (row["代码"], row["名称"]))
+        name = row["名称"]
+        # 去掉 XD/XR/DR 除权除息前缀
+        for px in ("XD","XR","DR"):
+            if name.startswith(px): name = name[len(px):]; break
+        conn.execute("INSERT OR REPLACE INTO stock_list VALUES (?,?)", (row["代码"], name))
     conn.commit()
     print(f"{len(df)} 只")
     return len(df)

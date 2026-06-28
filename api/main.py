@@ -272,6 +272,36 @@ def stock_search(q: str = ""):
     return {"data": result}
 
 
+@app.get("/api/stock/info/{code}")
+def stock_info(code: str):
+    """获取单只股票基本信息（名称、现价、类型）"""
+    import sqlite3
+    from pathlib import Path
+    db = Path(__file__).resolve().parent.parent / "data" / "market_data.sqlite"
+    conn = sqlite3.connect(str(db))
+    # 去除 sh/sz/bj 前缀
+    raw = code.replace("sh","").replace("sz","").replace("bj","")
+    # 获取名称
+    name_row = conn.execute(
+        "SELECT name FROM stock_list WHERE REPLACE(REPLACE(REPLACE(code,'sh',''),'sz',''),'bj','') = ?", (raw,)
+    ).fetchone()
+    name = name_row[0] if name_row else raw
+    # 获取最新收盘价
+    close_row = conn.execute(
+        "SELECT close FROM daily_k WHERE code=? ORDER BY date DESC LIMIT 1", (raw,)
+    ).fetchone()
+    close = close_row[0] if close_row else 0
+    # 推断类型
+    if raw.startswith(("51","56","58","159","16","513")):
+        tp = "ETF"
+    elif raw.startswith(("5","6","0","2","3")):
+        tp = "股票"
+    else:
+        tp = ""
+    conn.close()
+    return {"data": {"code": raw, "name": name, "close": close, "type": tp}}
+
+
 # ═══════════════════════════════════════════════════════════════════
 # 概念板块
 # ═══════════════════════════════════════════════════════════════════
@@ -336,6 +366,8 @@ def zg_screen(body: dict):
         merged[code]["rules"].append(rule)
         merged[code]["scores"][rule] = score
         merged[code]["details"][rule] = det
+    # 只保留匹配了全部选中规则的股票（AND 交集，非 OR 并集）
+    merged = {c: v for c, v in merged.items() if len(v["rules"]) == len(rules)}
     conn.close()
     return {"data": [
         {"code": c, "name": v["name"], "close": v["close"], "date": v["date"],
@@ -390,9 +422,9 @@ def portfolio_add(body: dict):
     db = Path(__file__).resolve().parent.parent / "data" / "market_data.sqlite"
     c = sqlite3.connect(str(db))
     c.execute(
-        "INSERT INTO portfolio_positions (code,name,type,category,cost,quantity,unit,created_at,updated_at) VALUES (?,?,?,?,?,?,?,date('now'),date('now'))",
+        "INSERT INTO portfolio_positions (code,name,type,category,cost,quantity,unit,tag2,tag3,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,date('now'),date('now'))",
         (body.get("code", ""), body.get("name"), body.get("type"), body.get("category"),
-         body.get("cost"), body.get("quantity"), body.get("unit", "股")),
+         body.get("cost"), body.get("quantity"), body.get("unit", "股"), body.get("tag2", ""), body.get("tag3", "")),
     )
     c.commit(); c.close()
     return {"ok": True}
@@ -439,10 +471,79 @@ def portfolio_targets(body: dict):
     from pathlib import Path
     db = Path(__file__).resolve().parent.parent / "data" / "market_data.sqlite"
     c = sqlite3.connect(str(db))
+    c.execute("DELETE FROM portfolio_targets")  # 全量替换
     for cat, pct in body.items():
-        c.execute("INSERT OR REPLACE INTO portfolio_targets VALUES (?,?)", (cat, pct))
+        c.execute("INSERT INTO portfolio_targets VALUES (?,?)", (cat, pct))
     c.commit(); c.close()
     return {"ok": True}
+
+
+@app.get("/api/portfolio/tags")
+def portfolio_tags():
+    """获取标签库（L2地域/L3策略/L4行业）"""
+    import sqlite3
+    from pathlib import Path
+    db = Path(__file__).resolve().parent.parent / "data" / "market_data.sqlite"
+    conn = sqlite3.connect(str(db))
+    conn.execute("CREATE TABLE IF NOT EXISTS portfolio_tag_pool (level TEXT, name TEXT, PRIMARY KEY(level, name))")
+    rows = conn.execute("SELECT level, name FROM portfolio_tag_pool ORDER BY level, name").fetchall()
+    conn.close()
+    result = {}
+    for lv, nm in rows:
+        result.setdefault(lv, []).append(nm)
+    return {"data": result}
+
+
+@app.post("/api/portfolio/tags")
+def portfolio_tags_save(body: dict):
+    """全量保存标签库 {level: [name, ...]}"""
+    import sqlite3
+    from pathlib import Path
+    db = Path(__file__).resolve().parent.parent / "data" / "market_data.sqlite"
+    conn = sqlite3.connect(str(db))
+    conn.execute("CREATE TABLE IF NOT EXISTS portfolio_tag_pool (level TEXT, name TEXT, PRIMARY KEY(level, name))")
+    conn.execute("DELETE FROM portfolio_tag_pool")
+    for lv, names in body.items():
+        for nm in names:
+            conn.execute("INSERT OR IGNORE INTO portfolio_tag_pool VALUES (?,?)", (lv, nm))
+    conn.commit(); conn.close()
+    return {"ok": True}
+
+
+@app.get("/api/portfolio/curve")
+def portfolio_curve(type: str = "全部", days: int = 90):
+    """收益曲线：返回每日持仓总市值 [{date, value}, ...]"""
+    import sqlite3
+    from pathlib import Path
+    db = Path(__file__).resolve().parent.parent / "data" / "market_data.sqlite"
+    conn = sqlite3.connect(str(db))
+    # 获取持仓
+    rows = conn.execute("SELECT code, type, quantity FROM portfolio_positions WHERE code != ''").fetchall()
+    # 按 type 过滤
+    if type != "全部":
+        rows = [r for r in rows if r[1] == type]
+    if not rows:
+        conn.close(); return {"data": []}
+    # 获取所有相关日期的市值
+    codes = list(set(r[0] for r in rows if r[0]))
+    qty_map = {r[0]: r[2] for r in rows if r[0]}
+    if not codes:
+        conn.close(); return {"data": []}
+    placeholders = ",".join("?" * len(codes))
+    prices = conn.execute(
+        f"SELECT code, date, close FROM daily_k WHERE code IN ({placeholders}) ORDER BY date",
+        codes
+    ).fetchall()
+    # 按日期聚合
+    from collections import defaultdict
+    daily = defaultdict(float)
+    for code, date, close in prices:
+        daily[date] += qty_map.get(code, 0) * (close or 0)
+    # 排序并取最近 days 天
+    sorted_dates = sorted(daily.keys())[-days:]
+    result = [{"date": d, "value": round(daily[d], 2)} for d in sorted_dates]
+    conn.close()
+    return {"data": result}
 
 
 # ═══════════════════════════════════════════════════════════════════

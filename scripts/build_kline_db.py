@@ -54,14 +54,18 @@ CREATE TABLE IF NOT EXISTS stock_list (
 """
 
 # ── 真正的 A 股代码前缀 ──────────────────────────────────────────
-A_SHARE_PREFIXES = ("600", "601", "603", "605", "688",  # 上海
-                    "000", "001", "002", "003", "300", "301",  # 深圳
-                    "399")  # 深圳指数
+A_SHARE_PREFIXES = ("600", "601", "603", "605", "688",  # 上海 A 股
+                    "000", "001", "002", "003", "300", "301",  # 深圳 A 股
+                    "399",  # 深圳指数
+                    "510", "511", "512", "513", "515", "516", "517", "518",  # 上海 ETF
+                    "560", "561", "562", "563", "588", "589",  # 上海 ETF(科创)
+                    "159")  # 深圳 ETF
 
 
 def _ensure_table():
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(DB_PATH))
+    conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(TABLE_DDL)
     conn.commit()
     conn.close()
@@ -113,7 +117,7 @@ def _get_all_codes(server_ip: str = "") -> list[str]:
     """从通达信获取全市场 A 股代码。"""
     api = _tdx_connect(server_ip)
     codes = []
-    for market, skip_until in [(0, 0), (1, 20000)]:  # 沪市A股从 25000 开始
+    for market, skip_until in [(0, 0), (1, 0)]:  # 沪市也从 0 开始(含 ETF)
         total = api.get_security_count(market)
         for start in range(skip_until, total, 1000):
             batch = api.get_security_list(market, start)
@@ -140,7 +144,7 @@ def download_one(code: str, years: int = 0, server_ip: str = "") -> int:
         return -1
 
     # 确定市场
-    if code.startswith(("6", "68")):
+    if code.startswith(("5", "6", "68")):
         market = 1   # 上海
     else:
         market = 0   # 深圳
@@ -169,7 +173,7 @@ def download_one(code: str, years: int = 0, server_ip: str = "") -> int:
     if not bars:
         return 0
 
-    conn = sqlite3.connect(str(DB_PATH))
+    conn = sqlite3.connect(str(DB_PATH), timeout=30)
     try:
         conn.execute("BEGIN")
         count = 0
