@@ -313,6 +313,30 @@ def stock_concepts(code: str):
     return {"data": result}
 
 
+@app.get("/api/stock/industries")
+def stock_industries():
+    """返回所有行业名称列表。"""
+    import sqlite3 as _sq
+    from pathlib import Path
+    db = Path(__file__).resolve().parent.parent / "data" / "market_data.sqlite"
+    conn = _sq.connect(db)
+    rows = conn.execute("SELECT DISTINCT industry FROM stock_industry WHERE industry != '' ORDER BY industry").fetchall()
+    conn.close()
+    return {"data": [r[0] for r in rows]}
+
+
+@app.get("/api/stock/industry/{code}")
+def stock_industry(code: str):
+    """查询股票所属行业板块。"""
+    import sqlite3 as _sq
+    from pathlib import Path
+    db = Path(__file__).resolve().parent.parent / "data" / "market_data.sqlite"
+    conn = _sq.connect(db)
+    rows = conn.execute("SELECT industry FROM stock_industry WHERE code=?", (code,)).fetchall()
+    conn.close()
+    return {"data": [r[0] for r in rows]}
+
+
 @app.get("/api/concept/{code}/stocks")
 def concept_stocks(code: str):
     """查询概念板块成分股。"""
@@ -349,20 +373,26 @@ def zg_screen(body: dict):
     rows = conn.execute(
         f"SELECT z.code, z.rule_name, z.score, z.details, "
         f"COALESCE(s.name, z.code) as name, "
-        f"COALESCE(sl.close, 0) as close, COALESCE(sl.date, '') as date "
+        f"COALESCE(sl.close, 0) as close, COALESCE(sl.date, '') as date, "
+        f"COALESCE(i.industry, '') as industry, "
+        f"COALESCE(c.concepts, '') as concepts "
         f"FROM zg_signals z "
         f"LEFT JOIN (SELECT REPLACE(REPLACE(REPLACE(code,'sh',''),'sz',''),'bj','') as code, name FROM stock_list) s ON z.code = s.code "
         f"LEFT JOIN (SELECT code, close, date FROM daily_k WHERE (code,date) IN (SELECT code, MAX(date) FROM daily_k GROUP BY code)) sl ON z.code = sl.code "
+        f"LEFT JOIN stock_industry i ON z.code = i.code "
+        f"LEFT JOIN (SELECT code, GROUP_CONCAT(concept_name, '|') as concepts FROM stock_concept GROUP BY code) c ON z.code = c.code "
         f"WHERE z.rule_name IN ({placeholders}) AND z.date=(SELECT MAX(date) FROM zg_signals) "
         f"ORDER BY z.code",
         rules,
     ).fetchall()
-    merged = defaultdict(lambda: {"rules": [], "scores": {}, "details": {}, "name": "", "close": 0, "date": ""})
+    merged = defaultdict(lambda: {"rules": [], "scores": {}, "details": {}, "name": "", "close": 0, "date": "", "industry": "", "concepts": ""})
     for r in rows:
-        code, rule, score, det, name, close, date = r[0], r[1], r[2], r[3], r[4], r[5], r[6]
+        code, rule, score, det, name, close, date, industry, concepts = r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8]
         merged[code]["name"] = name
         merged[code]["close"] = close
         merged[code]["date"] = date
+        merged[code]["industry"] = industry or ""
+        merged[code]["concepts"] = concepts or ""
         merged[code]["rules"].append(rule)
         merged[code]["scores"][rule] = score
         merged[code]["details"][rule] = det
@@ -371,6 +401,7 @@ def zg_screen(body: dict):
     conn.close()
     return {"data": [
         {"code": c, "name": v["name"], "close": v["close"], "date": v["date"],
+         "industry": v["industry"], "concepts": v["concepts"],
          "rules": v["rules"], "scores": v["scores"], "details": v["details"]}
         for c, v in sorted(merged.items())
     ]}
@@ -544,6 +575,85 @@ def portfolio_curve(type: str = "全部", days: int = 90):
     result = [{"date": d, "value": round(daily[d], 2)} for d in sorted_dates]
     conn.close()
     return {"data": result}
+
+
+# ═══════════════════════════════════════════════════════════════════
+# 数据同步
+# ═══════════════════════════════════════════════════════════════════
+
+import subprocess as _sp, threading as _th
+
+_sync_status = {"running": False, "stage": "", "log": [], "done": False, "pct1": 0, "pct2": 0}
+
+def _run_sync():
+    global _sync_status
+    _sync_status = {"running": True, "stage": "启动中…", "log": [], "done": False, "pct1": 0, "pct2": 0}
+    try:
+        # 智能检测需要补多少天
+        import sqlite3 as _sq
+        db = str(Path(__file__).resolve().parent.parent / "data" / "market_data.sqlite")
+        conn = _sq.connect(db)
+        latest = conn.execute("SELECT MAX(date) FROM daily_k WHERE CAST(SUBSTR(date,1,4) AS INTEGER) < 2030").fetchone()[0] or "2000-01-01"
+        conn.close()
+        from datetime import date as _date
+        gap = (_date.today() - _date.fromisoformat(latest)).days if latest else 365
+        days = max(1, min(gap + 3, 365))  # 至少1天，最多365天，加3天缓冲
+        _sync_status["log"].append(f"最新数据: {latest}，需补 {days} 天")
+        proc = _sp.Popen(
+            [sys.executable, str(Path(__file__).resolve().parent.parent / "scripts" / "sync_daily.py"), "--days", str(days)],
+            stdout=_sp.PIPE, stderr=_sp.STDOUT, text=True, bufsize=1,
+            cwd=str(Path(__file__).resolve().parent.parent)
+        )
+        for line in iter(proc.stdout.readline, ''):
+            line = line.strip()
+            if not line: continue
+            _sync_status["log"].append(line)
+            if len(_sync_status["log"]) > 100: _sync_status["log"] = _sync_status["log"][-100:]
+            # Parse progress: "[200/7368] 3%"
+            import re
+            m1 = re.search(r'\[(\d+)/(\d+)\].*?(\d+)%', line)
+            if m1:
+                cur, total, pct = int(m1.group(1)), int(m1.group(2)), int(m1.group(3))
+                if total > 100:  # 个股K线
+                    _sync_status["stage"] = "个股/指数K线"
+                    _sync_status["pct1"] = pct
+                else:  # 概念板块
+                    _sync_status["stage"] = "板块数据"
+                    _sync_status["pct2"] = pct
+            elif '概念' in line and ('K线' in line or '资金' in line):
+                _sync_status["stage"] = "板块数据"
+            elif 'Z哥信号' in line or '指标' in line or '计算' in line:
+                _sync_status["stage"] = "Z哥指标计算"
+                _sync_status["pct2"] = 100
+            elif '股票列表' in line:
+                _sync_status["stage"] = "股票列表更新"
+        proc.wait()
+        _sync_status["done"] = True
+        _sync_status["stage"] = "完成"
+    except Exception as e:
+        _sync_status["log"].append(f"错误: {e}")
+        _sync_status["done"] = True
+        _sync_status["stage"] = "失败"
+    finally:
+        _sync_status["running"] = False
+
+
+@app.post("/api/sync/start")
+def sync_start():
+    if _sync_status["running"]:
+        return {"ok": False, "error": "同步已在运行中"}
+    _th.Thread(target=_run_sync, daemon=True).start()
+    return {"ok": True}
+
+
+@app.get("/api/sync/status")
+def sync_status():
+    return {
+        "running": _sync_status["running"],
+        "stage": _sync_status["stage"],
+        "log": _sync_status["log"],
+        "done": _sync_status["done"],
+    }
 
 
 # ═══════════════════════════════════════════════════════════════════

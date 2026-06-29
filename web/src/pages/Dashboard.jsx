@@ -27,6 +27,11 @@ export default function Dashboard({ onNavigate }) {
   const [marketTab, setMarketTab] = useState('A股');
   const [loading, setLoading] = useState(false);
   const [lastUpdate, setLastUpdate] = useState('');
+  const [subIndicator, setSubIndicator] = useState('macd');
+  const [maMode, setMaMode] = useState('ma');
+  const [syncOpen, setSyncOpen] = useState(false);
+  const [syncLines, setSyncLines] = useState([]);
+  const [syncDone, setSyncDone] = useState(false);
 
   const refresh = async () => {
     setLoading(true);
@@ -43,11 +48,40 @@ export default function Dashboard({ onNavigate }) {
   };
 
   useEffect(() => { refresh(); }, []);
+  // Auto-select first index for K-line
+  useEffect(() => {
+    if (indices.length > 0 && !selectedIndex) {
+      const first = indices.find(i => !i.code?.startsWith('NDX') && !i.code?.startsWith('HSI'));
+      if (first) setSelectedIndex(first);
+    }
+  }, [indices]);
+
+  const [syncStage, setSyncStage] = useState('');
+  const [syncLog, setSyncLog] = useState('');
+
+  const [pct1, setPct1] = useState(0);
+  const [pct2, setPct2] = useState(0);
+
+  const doSync = async () => {
+    setSyncOpen(true); setSyncDone(false); setSyncStage('启动中…'); setPct1(0); setPct2(0);
+    const r = await fetch('/api/sync/start', { method: 'POST' });
+    if (!r.ok) return;
+    const poll = setInterval(async () => {
+      try {
+        const res = await fetch('/api/sync/status');
+        const d = await res.json();
+        setSyncStage(d.stage || '');
+        setPct1(d.pct1 || 0);
+        setPct2(d.pct2 || 0);
+        if (d.done) { setSyncDone(true); clearInterval(poll); }
+      } catch (e) { clearInterval(poll); }
+    }, 800);
+  };
 
   // Fetch K-line when index selected
   useEffect(() => {
     if (!selectedIndex || selectedIndex.code?.startsWith('NDX') || selectedIndex.code?.startsWith('HSI')) return;
-    apiFetch(`/api/stock/kline/${selectedIndex.code}?days=90`).then(d => {
+    apiFetch(`/api/stock/kline/${selectedIndex.code}?days=250`).then(d => {
       if (d?.length) setKlineData({ code: selectedIndex.code, data: d });
     });
   }, [selectedIndex]);
@@ -63,6 +97,7 @@ export default function Dashboard({ onNavigate }) {
         <h2 style={{ fontSize: 18, fontWeight: 700 }}>仪表盘</h2>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
           <span style={{ fontSize: 10, color: 'var(--muted)' }}>{timeStr}</span>
+          <button className="btn" style={{ fontSize: 10, padding: '3px 10px' }} onClick={doSync}>更新数据</button>
           <button className="btn" style={{ fontSize: 10, padding: '3px 10px' }} onClick={refresh} disabled={loading}>
             {loading ? '刷新中…' : '刷新'}
           </button>
@@ -102,11 +137,20 @@ export default function Dashboard({ onNavigate }) {
 
         {/* K-line chart for selected index */}
         {selectedIndex && klineData && (
-          <div style={{ height: 280 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-              <span style={{ fontSize: 11, color: 'var(--muted)' }}>{selectedIndex.name} — K线图</span>
+          <div style={{ minHeight: 380 }}>
+            <div style={{ fontSize: 15, color: 'var(--muted)', marginBottom: 4 }}>{selectedIndex.name} — K线图 [{klineData.data.length}条]</div>
+            <KlineChart data={klineData.data} height={500} subIndicator={subIndicator} maMode={maMode} />
+            <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
+              <button onClick={() => setMaMode('ma')}
+                style={{ padding: '4px 14px', borderRadius: 4, border: '1px solid ' + (maMode === 'ma' ? 'var(--primary)' : 'var(--border)'), background: maMode === 'ma' ? 'var(--primary-dim)' : 'transparent', color: maMode === 'ma' ? 'var(--primary)' : 'var(--muted)', fontSize: 13, cursor: 'pointer' }}>均线 MA</button>
+              <button onClick={() => setMaMode('zg')}
+                style={{ padding: '4px 14px', borderRadius: 4, border: '1px solid ' + (maMode === 'zg' ? 'var(--primary)' : 'var(--border)'), background: maMode === 'zg' ? 'var(--primary-dim)' : 'transparent', color: maMode === 'zg' ? 'var(--primary)' : 'var(--muted)', fontSize: 13, cursor: 'pointer' }}>Z哥 黄白线</button>
+              <span style={{ width: 1, background: 'var(--border)', margin: '0 4px' }} />
+              <button onClick={() => setSubIndicator('macd')}
+                style={{ padding: '4px 14px', borderRadius: 4, border: '1px solid ' + (subIndicator === 'macd' ? 'var(--primary)' : 'var(--border)'), background: subIndicator === 'macd' ? 'var(--primary-dim)' : 'transparent', color: subIndicator === 'macd' ? 'var(--primary)' : 'var(--muted)', fontSize: 13, cursor: 'pointer', fontFamily: 'var(--font-mono)', fontWeight: 600 }}>MACD</button>
+              <button onClick={() => setSubIndicator('kdj')}
+                style={{ padding: '4px 14px', borderRadius: 4, border: '1px solid ' + (subIndicator === 'kdj' ? 'var(--primary)' : 'var(--border)'), background: subIndicator === 'kdj' ? 'var(--primary-dim)' : 'transparent', color: subIndicator === 'kdj' ? 'var(--primary)' : 'var(--muted)', fontSize: 13, cursor: 'pointer', fontFamily: 'var(--font-mono)', fontWeight: 600 }}>KDJ</button>
             </div>
-            <KlineChart data={klineData.data} height={260} subIndicator="macd" />
             {klineData.data.length > 0 && (() => {
               const last = klineData.data[klineData.data.length - 1];
               return (
@@ -194,6 +238,33 @@ export default function Dashboard({ onNavigate }) {
         </div>
         <button className="btn" style={{ padding: '4px 10px', fontSize: 11 }} onClick={() => onNavigate('review')}>去复盘 →</button>
       </div>
+
+      {/* 同步进度弹窗 */}
+      {syncOpen && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.3)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100 }}
+          onClick={() => syncDone && setSyncOpen(false)}>
+          <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 10, padding: 28, minWidth: 380, boxShadow: 'var(--shadow-lg)' }}
+            onClick={e => e.stopPropagation()}>
+            <div style={{ fontSize: 17, fontWeight: 600, marginBottom: 20, textAlign: 'center' }}>
+              {syncDone ? '✓ 更新完成' : '数据更新中'}
+            </div>
+            {/* K线进度 */}
+            <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginBottom: 6 }}>个股/指数K线</div>
+            <div style={{ height: 8, background: 'var(--border)', borderRadius: 4, overflow: 'hidden', marginBottom: 14 }}>
+              <div style={{ height: 8, borderRadius: 4, background: syncDone ? 'var(--up)' : 'var(--primary)', width: (syncDone ? 100 : pct1 || 5) + '%', transition: 'width 0.5s ease' }} />
+            </div>
+            {/* 板块进度 */}
+            <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginBottom: 6 }}>板块数据 / 指标计算</div>
+            <div style={{ height: 8, background: 'var(--border)', borderRadius: 4, overflow: 'hidden', marginBottom: 14 }}>
+              <div style={{ height: 8, borderRadius: 4, background: syncDone ? 'var(--up)' : 'var(--primary)', width: (syncDone ? 100 : pct2 || 5) + '%', transition: 'width 0.5s ease' }} />
+            </div>
+            <div style={{ fontSize: 13, color: 'var(--muted)', textAlign: 'center' }}>{syncStage}</div>
+            {syncDone && (
+              <button className="btn" style={{ marginTop: 20, width: '100%' }} onClick={() => { setSyncOpen(false); setKlineData(null); setSelectedIndex(null); refresh(); }}>关闭并刷新</button>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }
