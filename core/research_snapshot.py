@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
-from datetime import datetime
+from datetime import date, datetime
+from math import isfinite
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,20 @@ SOURCE_PRIORITY = {
 
 def _is_missing(value: Any) -> bool:
     return value is None or (isinstance(value, str) and not value.strip())
+
+
+def _is_valid_latest_price(value: Any) -> bool:
+    return type(value) in {int, float} and isfinite(value) and value > 0
+
+
+def _is_valid_iso_date(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        date.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
 
 
 def merge_sourced_fact(
@@ -64,34 +79,40 @@ class ResearchSnapshot(StrictModel):
     captured_at: datetime
 
     def evaluate_quality(self) -> QualityGate:
-        missing_items: list[str] = []
-        if _is_missing(self.code) or _is_missing(self.name):
-            missing_items.append("stock_identity")
-        if self.price.get("price") is None or _is_missing(self.price.get("as_of")):
-            missing_items.append("latest_price")
-        if len(self.kline) < 120:
-            missing_items.append("kline_120")
-        if _is_missing(self.fundamentals.get("as_of")):
-            missing_items.append("fundamentals_as_of")
+        return evaluate_quality(self)
 
-        conflicts = list(self.data_conflicts)
-        blocked_horizons: list[str] = []
-        score = 100 - 25 * len(missing_items) - 20 * len(conflicts)
-        passed = not missing_items and not conflicts
-        if not passed:
-            blocked_horizons = ["short", "medium", "long"]
-        elif len(self.fundamentals.get("periods", [])) < 8:
-            blocked_horizons = ["long"]
-            score -= 10
 
-        return QualityGate(
-            passed=passed,
-            score=max(0, score),
-            missing_items=missing_items,
-            stale_items=[],
-            conflicts=conflicts,
-            blocked_horizons=blocked_horizons,
-        )
+def evaluate_quality(snapshot: ResearchSnapshot) -> QualityGate:
+    missing_items: list[str] = []
+    if _is_missing(snapshot.code) or _is_missing(snapshot.name):
+        missing_items.append("stock_identity")
+    if not _is_valid_latest_price(snapshot.price.get("price")) or not _is_valid_iso_date(
+        snapshot.price.get("as_of")
+    ):
+        missing_items.append("latest_price")
+    if len(snapshot.kline) < 120:
+        missing_items.append("kline_120")
+    if _is_missing(snapshot.fundamentals.get("as_of")):
+        missing_items.append("fundamentals_as_of")
+
+    conflicts = list(snapshot.data_conflicts)
+    blocked_horizons: list[str] = []
+    score = 100 - 25 * len(missing_items) - 20 * len(conflicts)
+    passed = not missing_items and not conflicts
+    if not passed:
+        blocked_horizons = ["short", "medium", "long"]
+    elif len(snapshot.fundamentals.get("periods", [])) < 8:
+        blocked_horizons = ["long"]
+        score -= 10
+
+    return QualityGate(
+        passed=passed,
+        score=max(0, score),
+        missing_items=missing_items,
+        stale_items=[],
+        conflicts=conflicts,
+        blocked_horizons=blocked_horizons,
+    )
 
 
 class ProjectDataProvider:
@@ -110,7 +131,9 @@ class ProjectDataProvider:
         try:
             connection = sqlite3.connect(str(self.db_path))
             row = connection.execute(
-                "SELECT code, name FROM stock_list WHERE code = ? LIMIT 1",
+                "SELECT name FROM stock_list "
+                "WHERE REPLACE(REPLACE(REPLACE(code, 'sh', ''), 'sz', ''), 'bj', '') = ? "
+                "LIMIT 1",
                 (clean_code,),
             ).fetchone()
             connection.close()
@@ -118,7 +141,7 @@ class ProjectDataProvider:
             return {"code": clean_code, "name": ""}
         if row is None:
             return {"code": clean_code, "name": ""}
-        return {"code": row[0], "name": row[1]}
+        return {"code": clean_code, "name": row[0]}
 
     def load_kline(self, code: str) -> list[dict]:
         return data_fetcher.get_kline(self._normalise_code(code), days=500)
