@@ -1,5 +1,5 @@
 import pytest
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from core.research_models import (
     Evidence,
@@ -143,6 +143,70 @@ def test_trade_action_rejects_invalid_position_delta_assignment():
     with pytest.raises(ValidationError):
         action.position_delta_pct = -10
 
+    assert action.position_delta_pct == 10
+
+
+def test_trade_action_model_copy_rejects_invalid_delta():
+    action = make_trade_action()
+
+    with pytest.raises(ValidationError):
+        action.model_copy(update={"position_delta_pct": -10})
+
+
+def test_horizon_decision_model_copy_rejects_wrong_scope():
+    decision = make_decision("medium")
+    wrong_scope_action = make_trade_action(scope="personalized")
+
+    with pytest.raises(ValidationError):
+        decision.model_copy(update={"general_trade_plan": [wrong_scope_action]})
+
+
+def test_report_model_copy_rejects_missing_horizon():
+    report = make_report()
+    incomplete_horizons = {
+        horizon: decision
+        for horizon, decision in report.horizons.items()
+        if horizon != "long"
+    }
+
+    with pytest.raises(ValidationError):
+        report.model_copy(update={"horizons": incomplete_horizons})
+
+
+def test_model_copy_update_rejects_extra_fields():
+    with pytest.raises(ValidationError):
+        make_report().model_copy(update={"unexpected": True})
+
+
+def test_report_model_copy_returns_validated_immutable_update():
+    report = make_report()
+
+    expired_report = report.model_copy(update={"status": "expired"})
+
+    assert expired_report.status == "expired"
+    assert report.status == "valid"
+    assert expired_report is not report
+
+
+def test_model_copy_without_update_preserves_shallow_and_deep_behavior():
+    report = make_report()
+
+    shallow_report = report.model_copy()
+    deep_report = report.model_copy(deep=True)
+
+    assert shallow_report.horizons is report.horizons
+    assert deep_report.horizons is not report.horizons
+
+
+def test_model_copy_deep_copies_nested_update_values():
+    signal = make_zg_signal({"nested": [1]})
+    update = {"values": {"nested": [2]}}
+
+    copied_signal = signal.model_copy(update=update, deep=True)
+    update["values"]["nested"].append(3)
+
+    assert copied_signal.values == {"nested": [2]}
+
 
 @pytest.mark.parametrize(
     "updates",
@@ -153,7 +217,10 @@ def test_trade_action_rejects_invalid_position_delta_assignment():
 )
 def test_horizon_decision_revalidates_copied_trade_action(updates):
     decision = make_decision("medium")
-    invalid_action = decision.general_trade_plan[0].model_copy(update=updates)
+    invalid_action = BaseModel.model_copy(
+        decision.general_trade_plan[0],
+        update=updates,
+    )
     payload = decision.model_dump()
     payload["general_trade_plan"] = [invalid_action]
 
@@ -171,12 +238,16 @@ def test_horizon_decision_revalidates_copied_trade_action(updates):
 def test_report_revalidates_copied_nested_trade_action(updates):
     report = make_report()
     decision = report.horizons["medium"]
-    invalid_action = decision.general_trade_plan[0].model_copy(update=updates)
-    invalid_decision = decision.model_copy(
-        update={"general_trade_plan": [invalid_action]}
+    invalid_action = BaseModel.model_copy(
+        decision.general_trade_plan[0],
+        update=updates,
+    )
+    invalid_decision = BaseModel.model_copy(
+        decision,
+        update={"general_trade_plan": [invalid_action]},
     )
     horizons = {**report.horizons, "medium": invalid_decision}
-    invalid_report = report.model_copy(update={"horizons": horizons})
+    invalid_report = BaseModel.model_copy(report, update={"horizons": horizons})
 
     with pytest.raises(ValidationError):
         ResearchReport.model_validate(invalid_report)
@@ -373,10 +444,16 @@ def test_report_rejects_decision_horizon_mismatched_with_outer_key():
 def test_report_rejects_nested_action_horizon_mismatch(plan_name):
     report = make_report()
     decision = report.horizons["medium"]
-    action = getattr(decision, plan_name)[0].model_copy(update={"horizon": "short"})
-    invalid_decision = decision.model_copy(update={plan_name: [action]})
+    action = BaseModel.model_copy(
+        getattr(decision, plan_name)[0],
+        update={"horizon": "short"},
+    )
+    invalid_decision = BaseModel.model_copy(
+        decision,
+        update={plan_name: [action]},
+    )
     horizons = {**report.horizons, "medium": invalid_decision}
-    invalid_report = report.model_copy(update={"horizons": horizons})
+    invalid_report = BaseModel.model_copy(report, update={"horizons": horizons})
 
     with pytest.raises(ValidationError):
         ResearchReport.model_validate(invalid_report)

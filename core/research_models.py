@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
+from copy import deepcopy
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -25,9 +27,26 @@ class StrictModel(BaseModel):
         extra="forbid",
         strict=True,
         allow_inf_nan=False,
-        validate_assignment=True,
+        frozen=True,
         revalidate_instances="always",
     )
+
+    def model_copy(
+        self,
+        *,
+        update: Mapping[str, Any] | None = None,
+        deep: bool = False,
+    ) -> Self:
+        if update is None:
+            return super().model_copy(deep=deep)
+
+        values = self.model_dump(mode="python", round_trip=True)
+        updates = dict(update)
+        if deep:
+            values = deepcopy(values)
+            updates = deepcopy(updates)
+        values.update(updates)
+        return type(self).model_validate(values)
 
 
 class SourceStamp(StrictModel):
