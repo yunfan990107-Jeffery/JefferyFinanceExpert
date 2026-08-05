@@ -5,7 +5,7 @@ import sqlite3
 from collections.abc import Mapping
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from math import isclose, isfinite
 from pathlib import Path
 from typing import Annotated, Any
@@ -27,7 +27,6 @@ SOURCE_PRIORITY = {
 
 MARKET_MAX_AGE_DAYS = 7
 FUNDAMENTALS_MAX_AGE_DAYS = 180
-SOURCE_FETCH_FUTURE_TOLERANCE = timedelta(seconds=1)
 _QUARTER_ENDS = {(3, 31), (6, 30), (9, 30), (12, 31)}
 _FINANCIAL_METRICS = ("roe", "net_margin", "debt_ratio", "revenue", "net_profit")
 
@@ -200,9 +199,9 @@ def _source_is_valid(
         return False
     if not _datetime_is_aware(captured_at) or not _datetime_is_aware(source.fetched_at):
         return False
-    if source.fetched_at.date() > captured_at.date():
+    if source_date > source.fetched_at.date():
         return False
-    if source.fetched_at > captured_at + SOURCE_FETCH_FUTURE_TOLERANCE:
+    if source.fetched_at > captured_at:
         return False
     if block == "kline" and source.as_of != snapshot.price.get("as_of"):
         return False

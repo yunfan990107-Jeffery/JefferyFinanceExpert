@@ -425,6 +425,51 @@ def test_source_timestamp_must_be_valid_and_not_future(field, value):
 
 
 @pytest.mark.parametrize(
+    "fetched_at",
+    [
+        datetime(2020, 1, 1, tzinfo=timezone.utc),
+        datetime(2026, 8, 5, tzinfo=timezone.utc) + timedelta(milliseconds=500),
+    ],
+    ids=["before-as-of", "after-captured-by-500ms"],
+)
+def test_source_fetch_time_must_stay_inside_fact_and_capture_times(fetched_at):
+    snapshot = make_snapshot()
+    sources = [
+        source.model_copy(update={"fetched_at": fetched_at})
+        if source.name.startswith("identity:")
+        else source
+        for source in snapshot.sources
+    ]
+
+    gate = make_snapshot(sources=sources).evaluate_quality()
+
+    assert "source_identity" in gate.missing_items
+    _assert_all_horizons_blocked(gate)
+
+
+@pytest.mark.parametrize(
+    "fetched_at",
+    [
+        datetime(2026, 8, 4, 12, tzinfo=timezone.utc),
+        datetime(2026, 8, 5, tzinfo=timezone.utc),
+    ],
+    ids=["normal-order", "equal-to-captured"],
+)
+def test_source_fetch_time_accepts_normal_and_equal_ordering(fetched_at):
+    snapshot = make_snapshot()
+    sources = [
+        source.model_copy(update={"fetched_at": fetched_at})
+        if source.name.startswith("identity:")
+        else source
+        for source in snapshot.sources
+    ]
+
+    gate = make_snapshot(sources=sources).evaluate_quality()
+
+    assert "source_identity" not in gate.missing_items
+
+
+@pytest.mark.parametrize(
     ("prefix", "wrong_as_of", "expected_item"),
     [
         ("kline:", "2026-08-03", "source_kline"),
