@@ -6,29 +6,69 @@ from typing import Any
 
 def make_snapshot(**overrides: Any):
     from core.research_snapshot import ResearchSnapshot
+    from core.research_models import SourceStamp
 
-    start = date(2026, 2, 16)
+    captured_at = datetime(2026, 8, 5, tzinfo=timezone.utc)
+    trading_dates = []
+    cursor = date(2026, 8, 4)
+    while len(trading_dates) < 120:
+        if cursor.weekday() < 5:
+            trading_dates.append(cursor)
+        cursor -= timedelta(days=1)
+    trading_dates.reverse()
     kline = [
         {
-            "date": (start + timedelta(days=offset)).isoformat(),
+            "date": trading_day.isoformat(),
             "open": 99.0,
             "high": 101.0,
             "low": 98.0,
             "close": 100.0,
             "volume": 1_000_000.0,
         }
-        for offset in range(120)
+        for trading_day in trading_dates
+    ]
+    report_dates = [
+        "2026-06-30",
+        "2026-03-31",
+        "2025-12-31",
+        "2025-09-30",
+        "2025-06-30",
+        "2025-03-31",
+        "2024-12-31",
+        "2024-09-30",
     ]
     periods = [
         {
-            "period": f"202{4 - offset // 4}-{12 - (offset % 4) * 3:02d}-31",
+            "period": report_date,
             "roe": 10.0,
             "net_margin": 20.0,
             "debt_ratio": 40.0,
             "revenue": 1_000_000_000.0,
             "net_profit": 200_000_000.0,
         }
-        for offset in range(8)
+        for report_date in report_dates
+    ]
+    sources = [
+        SourceStamp(
+            name="identity:local_sqlite_stock_list",
+            as_of="",
+            fetched_at=captured_at,
+        ),
+        SourceStamp(
+            name="kline:project_data_fetcher",
+            as_of="2026-08-04",
+            fetched_at=captured_at,
+        ),
+        SourceStamp(
+            name="fundamentals:akshare_ths_financial_indicators",
+            as_of="2026-06-30",
+            fetched_at=captured_at,
+        ),
+        SourceStamp(
+            name="portfolio:local_state",
+            as_of="2026-08-05",
+            fetched_at=captured_at,
+        ),
     ]
     values = {
         "code": "600000",
@@ -41,9 +81,9 @@ def make_snapshot(**overrides: Any):
         "news_events": [],
         "portfolio": {"position_pct": 15.0, "cost": 105.0},
         "risk_profile": "balanced",
-        "sources": [],
+        "sources": sources,
         "data_conflicts": [],
-        "captured_at": datetime.now(timezone.utc),
+        "captured_at": captured_at,
     }
     values.update(overrides)
     return ResearchSnapshot(**values)
