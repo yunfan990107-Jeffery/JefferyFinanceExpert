@@ -13,7 +13,7 @@ _EXPECTED_HORIZONS = frozenset({"short", "medium", "long"})
 
 
 class StrictModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
 
 
 class SourceStamp(StrictModel):

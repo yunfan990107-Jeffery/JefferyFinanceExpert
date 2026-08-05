@@ -12,6 +12,12 @@ from core.research_models import (
 )
 from tests.research_report_samples import make_decision, make_report
 
+NON_FINITE_NUMBERS = (
+    pytest.param(float("nan"), id="nan"),
+    pytest.param(float("inf"), id="positive-infinity"),
+    pytest.param(float("-inf"), id="negative-infinity"),
+)
+
 
 def make_trade_action(**overrides):
     values = {
@@ -42,18 +48,20 @@ def make_trade_action(**overrides):
     return TradeAction(**values)
 
 
-def make_zg_signal(values):
-    return ZgSignal(
-        name="yellow_line_support",
-        version="1.0",
-        hit=True,
-        strength=0.8,
-        horizon="medium",
-        values=values,
-        trigger_rule="yellow > white",
-        invalidation_condition="yellow < white",
-        as_of="2026-08-04",
-    )
+def make_zg_signal(values, **overrides):
+    fields = {
+        "name": "yellow_line_support",
+        "version": "1.0",
+        "hit": True,
+        "strength": 0.8,
+        "horizon": "medium",
+        "values": values,
+        "trigger_rule": "yellow > white",
+        "invalidation_condition": "yellow < white",
+        "as_of": "2026-08-04",
+    }
+    fields.update(overrides)
+    return ZgSignal(**fields)
 
 
 def test_price_range_rejects_reversed_bounds():
@@ -171,6 +179,40 @@ def test_zg_signal_json_values_round_trip():
     restored = ZgSignal.model_validate_json(signal.model_dump_json())
 
     assert restored == signal
+
+
+@pytest.mark.parametrize("field", ["low", "high"])
+@pytest.mark.parametrize("value", NON_FINITE_NUMBERS)
+def test_price_range_rejects_non_finite_numbers_at_field(field, value):
+    values = {"low": 98.0, "high": 102.0}
+    values[field] = value
+
+    with pytest.raises(ValidationError) as exc_info:
+        PriceRange(**values)
+
+    assert exc_info.value.errors()[0]["loc"] == (field,)
+
+
+@pytest.mark.parametrize("value", NON_FINITE_NUMBERS)
+def test_invalidation_rule_rejects_non_finite_threshold(value):
+    with pytest.raises(ValidationError):
+        InvalidationRule(
+            kind="price_below",
+            description="finite threshold required",
+            threshold=value,
+        )
+
+
+@pytest.mark.parametrize("value", NON_FINITE_NUMBERS)
+def test_zg_signal_rejects_non_finite_strength(value):
+    with pytest.raises(ValidationError):
+        make_zg_signal({"finite": 1.0}, strength=value)
+
+
+@pytest.mark.parametrize("value", NON_FINITE_NUMBERS)
+def test_zg_signal_rejects_nested_non_finite_json_value(value):
+    with pytest.raises(ValidationError):
+        make_zg_signal({"nested": {"value": value}})
 
 
 @pytest.mark.parametrize(
