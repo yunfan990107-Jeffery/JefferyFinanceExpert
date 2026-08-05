@@ -1,19 +1,33 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    StringConstraints,
+    model_validator,
+)
 
 Horizon = Literal["short", "medium", "long"]
 ActionType = Literal["initial_buy", "add", "reduce", "take_profit", "stop_loss", "exit"]
 AdviceScope = Literal["general", "personalized"]
+NonBlankStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 _EXPECTED_HORIZONS = frozenset({"short", "medium", "long"})
 
 
 class StrictModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+    model_config = ConfigDict(
+        extra="forbid",
+        strict=True,
+        allow_inf_nan=False,
+        validate_assignment=True,
+        revalidate_instances="always",
+    )
 
 
 class SourceStamp(StrictModel):
@@ -33,9 +47,9 @@ class Evidence(StrictModel):
         "portfolio",
         "risk",
     ]
-    summary: str = Field(min_length=1)
-    source: str = Field(min_length=1)
-    as_of: str = Field(min_length=1)
+    summary: NonBlankStr
+    source: NonBlankStr
+    as_of: NonBlankStr
     url: str = ""
 
 
@@ -60,14 +74,21 @@ class InvalidationRule(StrictModel):
         "portfolio_limit",
         "manual",
     ]
-    description: str = Field(min_length=1)
+    description: NonBlankStr
     threshold: float | None = None
+
+    @model_validator(mode="after")
+    def price_rule_has_positive_threshold(self):
+        if self.kind in {"price_below", "price_above"}:
+            if self.threshold is None or self.threshold <= 0:
+                raise ValueError("price invalidation rules require a positive threshold")
+        return self
 
 
 class TradeAction(StrictModel):
     action: ActionType
     price_range: PriceRange
-    triggers: list[str] = Field(min_length=1)
+    triggers: list[NonBlankStr] = Field(min_length=1)
     position_delta_pct: float = Field(ge=-100, le=100)
     reasons: list[Evidence] = Field(min_length=1)
     invalidation_conditions: list[InvalidationRule] = Field(min_length=1)

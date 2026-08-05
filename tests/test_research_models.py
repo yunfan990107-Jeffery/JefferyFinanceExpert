@@ -137,6 +137,51 @@ def test_trade_action_accepts_position_delta_with_matching_direction(
     assert trade_action.position_delta_pct == position_delta_pct
 
 
+def test_trade_action_rejects_invalid_position_delta_assignment():
+    action = make_trade_action()
+
+    with pytest.raises(ValidationError):
+        action.position_delta_pct = -10
+
+
+@pytest.mark.parametrize(
+    "updates",
+    [
+        {"position_delta_pct": -10},
+        {"scope": "personalized"},
+    ],
+)
+def test_horizon_decision_revalidates_copied_trade_action(updates):
+    decision = make_decision("medium")
+    invalid_action = decision.general_trade_plan[0].model_copy(update=updates)
+    payload = decision.model_dump()
+    payload["general_trade_plan"] = [invalid_action]
+
+    with pytest.raises(ValidationError):
+        HorizonDecision.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    "updates",
+    [
+        {"position_delta_pct": -10},
+        {"scope": "personalized"},
+    ],
+)
+def test_report_revalidates_copied_nested_trade_action(updates):
+    report = make_report()
+    decision = report.horizons["medium"]
+    invalid_action = decision.general_trade_plan[0].model_copy(update=updates)
+    invalid_decision = decision.model_copy(
+        update={"general_trade_plan": [invalid_action]}
+    )
+    horizons = {**report.horizons, "medium": invalid_decision}
+    invalid_report = report.model_copy(update={"horizons": horizons})
+
+    with pytest.raises(ValidationError):
+        ResearchReport.model_validate(invalid_report)
+
+
 @pytest.mark.parametrize(
     ("plan_name", "field", "invalid_value"),
     [
@@ -201,6 +246,78 @@ def test_invalidation_rule_rejects_non_finite_threshold(value):
             description="finite threshold required",
             threshold=value,
         )
+
+
+@pytest.mark.parametrize("kind", ["price_below", "price_above"])
+@pytest.mark.parametrize("threshold", [None, 0.0, -1.0])
+def test_price_invalidation_rule_requires_positive_threshold(kind, threshold):
+    with pytest.raises(ValidationError):
+        InvalidationRule(
+            kind=kind,
+            description="finite positive threshold required",
+            threshold=threshold,
+        )
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["new_financials", "major_event", "zg_reversal", "portfolio_limit", "manual"],
+)
+def test_non_price_invalidation_rule_allows_missing_threshold(kind):
+    rule = InvalidationRule(
+        kind=kind,
+        description="threshold is not required",
+        threshold=None,
+    )
+
+    assert rule.threshold is None
+
+
+@pytest.mark.parametrize("field", ["summary", "source", "as_of"])
+@pytest.mark.parametrize("value", ["", "   "])
+def test_evidence_rejects_empty_or_whitespace_text(field, value):
+    fields = {
+        "kind": "technical",
+        "summary": "yellow line support",
+        "source": "daily_k",
+        "as_of": "2026-08-04",
+    }
+    fields[field] = value
+
+    with pytest.raises(ValidationError):
+        Evidence(**fields)
+
+
+@pytest.mark.parametrize("value", ["", "   "])
+def test_invalidation_rule_rejects_empty_or_whitespace_description(value):
+    with pytest.raises(ValidationError):
+        InvalidationRule(kind="manual", description=value)
+
+
+@pytest.mark.parametrize("value", ["", "   "])
+def test_trade_action_rejects_empty_or_whitespace_trigger(value):
+    with pytest.raises(ValidationError):
+        make_trade_action(triggers=[value])
+
+
+def test_required_text_is_stripped_and_normalized():
+    evidence = Evidence(
+        kind="technical",
+        summary="  yellow line support  ",
+        source="  daily_k  ",
+        as_of="  2026-08-04  ",
+    )
+    rule = InvalidationRule(
+        kind="manual",
+        description="  wait for manual review  ",
+    )
+    action = make_trade_action(triggers=["  lower volume stabilization  "])
+
+    assert evidence.summary == "yellow line support"
+    assert evidence.source == "daily_k"
+    assert evidence.as_of == "2026-08-04"
+    assert rule.description == "wait for manual review"
+    assert action.triggers == ["lower volume stabilization"]
 
 
 @pytest.mark.parametrize("value", NON_FINITE_NUMBERS)
