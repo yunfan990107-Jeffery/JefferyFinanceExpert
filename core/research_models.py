@@ -3,15 +3,17 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 Horizon = Literal["short", "medium", "long"]
 ActionType = Literal["initial_buy", "add", "reduce", "take_profit", "stop_loss", "exit"]
 AdviceScope = Literal["general", "personalized"]
 
+_EXPECTED_HORIZONS = frozenset({"short", "medium", "long"})
+
 
 class StrictModel(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", strict=True)
 
 
 class SourceStamp(StrictModel):
@@ -73,6 +75,15 @@ class TradeAction(StrictModel):
     horizon: Horizon
     scope: AdviceScope
 
+    @model_validator(mode="after")
+    def position_delta_matches_action(self):
+        if self.action in {"initial_buy", "add"} and self.position_delta_pct <= 0:
+            raise ValueError("buy actions require a positive position delta")
+        sell_actions = {"reduce", "take_profit", "stop_loss", "exit"}
+        if self.action in sell_actions and self.position_delta_pct >= 0:
+            raise ValueError("sell actions require a negative position delta")
+        return self
+
 
 class QualityGate(StrictModel):
     passed: bool
@@ -89,7 +100,7 @@ class ZgSignal(StrictModel):
     hit: bool
     strength: float
     horizon: Horizon
-    values: dict[str, object]
+    values: dict[str, JsonValue]
     trigger_rule: str
     invalidation_condition: str
     as_of: str
@@ -118,6 +129,22 @@ class HorizonDecision(StrictModel):
     main_risks: list[str]
     invalidation_conditions: list[InvalidationRule]
 
+    @model_validator(mode="after")
+    def trade_plans_match_decision(self):
+        for action in self.general_trade_plan:
+            if action.scope != "general":
+                raise ValueError("general trade plan actions require general scope")
+            if action.horizon != self.horizon:
+                raise ValueError("general trade plan action horizon must match decision horizon")
+        for action in self.personalized_trade_plan:
+            if action.scope != "personalized":
+                raise ValueError("personalized trade plan actions require personalized scope")
+            if action.horizon != self.horizon:
+                raise ValueError(
+                    "personalized trade plan action horizon must match decision horizon"
+                )
+        return self
+
 
 class ReportDetails(StrictModel):
     technical: str
@@ -144,6 +171,20 @@ class ResearchReport(StrictModel):
     sources: list[SourceStamp]
     expires_at: dict[Horizon, datetime]
     invalidation_reason: str = ""
+
+    @model_validator(mode="after")
+    def horizon_data_is_complete_and_consistent(self):
+        if set(self.horizons) != _EXPECTED_HORIZONS:
+            raise ValueError("horizons must contain exactly short, medium, and long")
+        if set(self.expires_at) != _EXPECTED_HORIZONS:
+            raise ValueError("expires_at must contain exactly short, medium, and long")
+        for horizon, decision in self.horizons.items():
+            if decision.horizon != horizon:
+                raise ValueError("decision horizon must match its horizons key")
+            actions = decision.general_trade_plan + decision.personalized_trade_plan
+            if any(action.horizon != horizon for action in actions):
+                raise ValueError("trade action horizon must match its horizons key")
+        return self
 
 
 class ResearchJob(StrictModel):
