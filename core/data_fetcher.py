@@ -8,6 +8,7 @@ import json
 import sqlite3
 import warnings
 from datetime import date, timedelta
+from numbers import Number
 from pathlib import Path
 
 import pandas as pd
@@ -274,6 +275,70 @@ def get_fundamentals(code: str) -> dict:
     ).fetchall()
     conn2.close()
     return {"code": code, "indicators": {r["indicator"]: r["value"] for r in rows2}}
+
+
+def get_financial_history(code: str, periods: int = 12) -> dict:
+    """获取最近若干报告期的关键财务指标，按报告期由近到远返回。"""
+    ak = _get_ak()
+    if ak is None:
+        return {"as_of": "", "periods": []}
+
+    try:
+        frame = ak.stock_financial_indicators_ths(symbol=code)
+    except Exception:
+        return {"as_of": "", "periods": []}
+    if frame is None or frame.empty:
+        return {"as_of": "", "periods": []}
+
+    period_sources = [
+        frame[column]
+        for column in ("报告期", "报告日期", "日期")
+        if column in frame.columns
+    ]
+    if not isinstance(frame.index, pd.RangeIndex):
+        period_sources.append(pd.Series(frame.index, index=frame.index))
+
+    field_map = {
+        "roe": "净资产收益率",
+        "net_margin": "净利润率",
+        "debt_ratio": "资产负债率",
+        "revenue": "营业总收入",
+        "net_profit": "归母净利润",
+    }
+
+    rows = []
+    for position, (_, row) in enumerate(frame.iterrows()):
+        period = next(
+            (
+                candidate
+                for source in period_sources
+                if (candidate := _normalise_report_period(source.iloc[position]))
+            ),
+            "",
+        )
+        item = {"period": period}
+        for target, source in field_map.items():
+            value = row.get(source)
+            if pd.isna(value):
+                value = None
+            elif hasattr(value, "item"):
+                value = value.item()
+            item[target] = value
+        rows.append(item)
+
+    if period_sources:
+        rows.sort(key=lambda item: item["period"], reverse=True)
+    rows = rows[:max(0, periods)]
+    return {"as_of": rows[0]["period"] if rows else "", "periods": rows}
+
+
+def _normalise_report_period(value) -> str:
+    if value is None or pd.isna(value) or isinstance(value, Number):
+        return ""
+    parsed = pd.to_datetime(value, errors="coerce")
+    if pd.notna(parsed):
+        return parsed.date().isoformat()
+    return ""
 
 
 def get_news(keyword: str, limit: int = 20) -> list[dict]:

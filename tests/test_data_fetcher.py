@@ -8,6 +8,7 @@ from datetime import date
 from pathlib import Path
 
 import pytest
+import pandas as pd
 
 # 确保 data 目录存在
 CACHE_DIR = Path(__file__).resolve().parent.parent / "data"
@@ -112,6 +113,10 @@ class TestInterfaceContract:
         sig = str(self.inspect.signature(self.df.get_fundamentals))
         assert "code" in sig
 
+    def test_get_financial_history_signature(self):
+        sig = str(self.inspect.signature(self.df.get_financial_history))
+        assert "code" in sig and "periods" in sig
+
     def test_get_news_signature(self):
         sig = str(self.inspect.signature(self.df.get_news))
         assert "keyword" in sig and "limit" in sig
@@ -134,3 +139,138 @@ class TestInterfaceContract:
     def test_get_news_returns_list(self):
         result = self.df.get_news("茅台", limit=5)
         assert isinstance(result, list)
+
+
+class TestFinancialHistory:
+    @staticmethod
+    def _install_frame(monkeypatch, frame):
+        from core import data_fetcher
+
+        class FakeAk:
+            @staticmethod
+            def stock_financial_indicators_ths(*, symbol):
+                assert symbol == "600000"
+                return frame
+
+        monkeypatch.setattr(data_fetcher, "_get_ak", lambda: FakeAk())
+        return data_fetcher
+
+    def test_returns_most_recent_periods_first_and_truncates(self, monkeypatch):
+        dates = pd.date_range("2023-03-31", periods=14, freq="QE")
+        frame = pd.DataFrame(
+            {
+                "报告期": dates.astype(str),
+                "净资产收益率": list(range(14)),
+                "净利润率": [20.0] * 14,
+                "资产负债率": [40.0] * 14,
+                "营业总收入": [100.0] * 14,
+                "归母净利润": [10.0] * 14,
+            }
+        )
+        data_fetcher = self._install_frame(monkeypatch, frame.sample(frac=1, random_state=7))
+
+        result = data_fetcher.get_financial_history("600000", periods=12)
+
+        assert result["as_of"] == "2026-06-30"
+        assert len(result["periods"]) == 12
+        assert [row["period"] for row in result["periods"][:2]] == [
+            "2026-06-30",
+            "2026-03-31",
+        ]
+        assert result["periods"][0] == {
+            "period": "2026-06-30",
+            "roe": 13,
+            "net_margin": 20.0,
+            "debt_ratio": 40.0,
+            "revenue": 100.0,
+            "net_profit": 10.0,
+        }
+
+    @pytest.mark.parametrize("period_source", ["报告期", "报告日期", "日期", "index"])
+    def test_report_period_source_fallbacks(self, monkeypatch, period_source):
+        values = {
+            "净资产收益率": [8.0, 9.0],
+            "净利润率": [10.0, 11.0],
+            "资产负债率": [30.0, 31.0],
+            "营业总收入": [80.0, 90.0],
+            "归母净利润": [8.0, 9.0],
+        }
+        if period_source == "index":
+            frame = pd.DataFrame(values, index=["2025-12-31", "2026-03-31"])
+        else:
+            values[period_source] = ["2025-12-31", "2026-03-31"]
+            frame = pd.DataFrame(values)
+        data_fetcher = self._install_frame(monkeypatch, frame)
+
+        result = data_fetcher.get_financial_history("600000")
+
+        assert result["as_of"] == "2026-03-31"
+        assert [row["period"] for row in result["periods"]] == [
+            "2026-03-31",
+            "2025-12-31",
+        ]
+
+    def test_missing_report_period_does_not_fabricate_date(self, monkeypatch):
+        frame = pd.DataFrame({"净资产收益率": [8.0], "归母净利润": [9.0]})
+        data_fetcher = self._install_frame(monkeypatch, frame)
+
+        result = data_fetcher.get_financial_history("600000")
+
+        assert result["as_of"] == ""
+        assert result["periods"][0]["period"] == ""
+
+    def test_numeric_index_does_not_fabricate_epoch_date(self, monkeypatch):
+        frame = pd.DataFrame(
+            {"净资产收益率": [8.0], "归母净利润": [9.0]},
+            index=[7],
+        )
+        data_fetcher = self._install_frame(monkeypatch, frame)
+
+        result = data_fetcher.get_financial_history("600000")
+
+        assert result["as_of"] == ""
+        assert result["periods"][0]["period"] == ""
+
+    def test_blank_preferred_column_falls_back_to_next_column(self, monkeypatch):
+        frame = pd.DataFrame(
+            {
+                "报告期": ["", "  "],
+                "报告日期": ["2025-12-31", "2026-03-31"],
+                "净资产收益率": [8.0, 9.0],
+            }
+        )
+        data_fetcher = self._install_frame(monkeypatch, frame)
+
+        result = data_fetcher.get_financial_history("600000")
+
+        assert result["as_of"] == "2026-03-31"
+        assert [row["period"] for row in result["periods"]] == [
+            "2026-03-31",
+            "2025-12-31",
+        ]
+
+    def test_period_sources_fall_back_per_row(self, monkeypatch):
+        frame = pd.DataFrame(
+            {
+                "报告期": ["2026-03-31", None],
+                "报告日期": ["2026-03-30", "2025-12-31"],
+                "净资产收益率": [9.0, 8.0],
+            }
+        )
+        data_fetcher = self._install_frame(monkeypatch, frame)
+
+        result = data_fetcher.get_financial_history("600000")
+
+        assert [row["period"] for row in result["periods"]] == [
+            "2026-03-31",
+            "2025-12-31",
+        ]
+
+    def test_unparseable_period_is_not_used_as_as_of(self, monkeypatch):
+        frame = pd.DataFrame({"报告期": ["not-a-date"], "净资产收益率": [8.0]})
+        data_fetcher = self._install_frame(monkeypatch, frame)
+
+        result = data_fetcher.get_financial_history("600000")
+
+        assert result["as_of"] == ""
+        assert result["periods"][0]["period"] == ""
