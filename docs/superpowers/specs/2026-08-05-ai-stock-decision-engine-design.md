@@ -147,6 +147,16 @@ Z 哥指标必须由确定性 Python 代码计算，AI 不重新计算、不猜�
 
 综合器必须保留各维度原始判断和冲突，不允许用单一总分掩盖重大风险。重大财务、监管或数据质量风险可以触发否决，不受加权平均影响。
 
+### 6.4 LLM 提供方与输出模式
+
+- 默认提供方为 DeepSeek OpenAI 兼容 API。
+- 默认 Base URL：`https://api.deepseek.com`。
+- 默认模型：`deepseek-v4-flash`。
+- 专业分析、综合决策、反方和风险审查默认启用 thinking；配置项允许显式关闭以降低延迟。
+- 所有结构化分析请求启用 JSON Output，并继续使用 Pydantic 严格校验；服务端 JSON 模式不能替代业务字段验证。
+- API 密钥只允许保存在被 Git 忽略的 `.env` 或进程环境变量中，不得写入代码、日志、测试 fixture、设计文档或报告。
+- 配置依据：[DeepSeek Models & Pricing](https://api-docs.deepseek.com/quick_start/pricing)、[Create Chat Completion](https://api-docs.deepseek.com/api/create-chat-completion)。
+
 ## 7. 反方与风险审查
 
 综合建议生成前必须执行：
@@ -331,3 +341,6 @@ API 至少支持：
 - 先修复和统一现有研究链路，再删除或迁移重复入口。
 - 新代码通过 TDD 实现；完成后运行后端测试、前端构建和针对性的界面验证。
 - 文档、接口契约和数据库迁移必须与代码同步更新。
+- 新研究链路验证通过后清理重复的旧 AI 分析实现：旧内联 API、简易 `core/agents.py`、被替代的 `core/stock_research.py` 及对应旧测试。
+- `agents/devil_advocate.md`、`agents/risk_control.md`、`agents/quality_review.md` 和 `agents/technical_analysis.md` 属于仍会复用的提示词资产，不在清理范围内。
+- 根目录旧的临时 AI 分析规划文件 `task_plan.md`、`findings.md`、`progress.md` 在确认内容已由本规格和实现计划覆盖后删除；历史研究备忘录和归档任务文档保留。

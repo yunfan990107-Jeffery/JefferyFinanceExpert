@@ -40,7 +40,9 @@ git status --short
 ### 后端修改文件
 
 - `core/llm_client.py`：增加异步适配器，不改变现有同步入口。
+- `core/config.py`：默认 DeepSeek V4 Flash、thinking 配置和安全默认值。
 - `api/main.py`：删除在接口函数中的研究业务逻辑，增加薄任务/报告端点和 Z 哥序列端点。
+- `.env.example`：记录无密钥的 DeepSeek V4 Flash 配置模板。
 - `requirements.txt`：显式声明 Pydantic 2 运行时版本。
 - `requirements-dev.txt`：声明 pytest、pytest-asyncio 和 HTTP 测试依赖。
 
@@ -775,6 +777,8 @@ git commit -m "feat: expose canonical Z Ge indicator series"
 
 **文件：**
 - 修改：`core/llm_client.py:34-72`
+- 修改：`core/config.py:30-41`
+- 修改：`.env.example`
 - 创建：`core/research_analyzers.py`
 - 创建：`tests/test_research_analyzers.py`
 
@@ -802,6 +806,16 @@ async def test_analyzers_run_concurrently(monkeypatch):
     elapsed = time.perf_counter() - started
     assert len(results) == 4
     assert elapsed < 0.15
+
+
+def test_default_deepseek_model(monkeypatch):
+    monkeypatch.delenv("LLM_MODEL", raising=False)
+    monkeypatch.delenv("LLM_BASE_URL", raising=False)
+    from core.config import Config
+    config = Config()
+    assert config.llm_model == "deepseek-v4-flash"
+    assert config.llm_base_url == "https://api.deepseek.com"
+    assert config.llm_thinking == "enabled"
 ```
 
 - [ ] **步骤 2：运行测试确认失败**
@@ -814,17 +828,50 @@ async def test_analyzers_run_concurrently(monkeypatch):
 
 - [ ] **步骤 3：为同步 LLM 客户端增加安全异步入口**
 
+先把 `core/config.py` 的 LLM 默认配置改为：
+
+```python
+from dataclasses import field
+
+llm_api_key: str = field(default_factory=lambda: os.getenv("LLM_API_KEY", ""))
+llm_base_url: str = field(default_factory=lambda: os.getenv("LLM_BASE_URL", "https://api.deepseek.com"))
+llm_model: str = field(default_factory=lambda: os.getenv("LLM_MODEL", "deepseek-v4-flash"))
+llm_thinking: str = field(default_factory=lambda: os.getenv("LLM_THINKING", "enabled"))
+```
+
+`.env.example` 只保存无敏感信息的示例值：
+
+```text
+LLM_API_KEY=replace-with-local-secret
+LLM_BASE_URL=https://api.deepseek.com
+LLM_MODEL=deepseek-v4-flash
+LLM_THINKING=enabled
+```
+
+不得把真实 key 写入测试、提交或命令输出。
+
 在 `core/llm_client.py` 增加：
 
 ```python
 import asyncio
 
 
-async def achat(system_prompt: str, user_prompt: str, max_tokens: int = 800) -> str:
-    return await asyncio.to_thread(chat, system_prompt, user_prompt, max_tokens)
+async def achat(system_prompt: str, user_prompt: str, max_tokens: int = 800, *, json_mode: bool = False) -> str:
+    return await asyncio.to_thread(
+        chat, system_prompt, user_prompt, max_tokens,
+        json_mode=json_mode, thinking=config.llm_thinking,
+    )
 ```
 
-保留 `chat()` 和 `chat_with_tools()` 的现有同步签名，避免影响复盘和旧测试。
+将 `chat()` 扩展为兼容签名 `chat(system_prompt, user_prompt, max_tokens=800, *, json_mode=False, thinking=None)`。请求 payload 在 `thinking` 为 `enabled` 或 `disabled` 时增加：
+
+```python
+payload["thinking"] = {"type": thinking}
+if json_mode:
+    payload["response_format"] = {"type": "json_object"}
+```
+
+保留原有前三个位置参数和 `chat_with_tools()` 的现有入口，避免影响复盘和旧测试。分析器与综合器调用 `achat(..., json_mode=True)`，确保使用 DeepSeek V4 Flash JSON Output；Pydantic 仍负责最终契约校验。
 
 - [ ] **步骤 4：实现四路分析器和严格解析**
 
@@ -856,7 +903,7 @@ def _user_prompt(snapshot: ResearchSnapshot, signals: list[ZgSignal], dimension:
 
 async def _run_one(snapshot: ResearchSnapshot, signals: list[ZgSignal], dimension: str) -> AnalyzerResult:
     try:
-        raw = await achat(_system_prompt(dimension), _user_prompt(snapshot, signals, dimension), max_tokens=1200)
+        raw = await achat(_system_prompt(dimension), _user_prompt(snapshot, signals, dimension), max_tokens=1200, json_mode=True)
         return AnalyzerResult.model_validate_json(raw.strip().removeprefix("```json").removesuffix("```"))
     except (ValidationError, json.JSONDecodeError, ValueError) as exc:
         return AnalyzerResult(dimension=dimension, score=0, summary="分析器返回无效", evidence=[], risks=[], details="", failed=True, error=str(exc))
@@ -879,7 +926,7 @@ async def run_analyzers(snapshot: ResearchSnapshot, signals: list[ZgSignal]) -> 
 - [ ] **步骤 6：提交异步分析器**
 
 ```powershell
-git add core\llm_client.py core\research_analyzers.py core\stock_news.py tests\test_research_analyzers.py
+git add core\config.py core\llm_client.py core\research_analyzers.py core\stock_news.py tests\test_research_analyzers.py .env.example
 git diff --cached --check
 git commit -m "feat: run stock research analyzers concurrently"
 ```
@@ -1654,9 +1701,12 @@ git commit -m "feat: add multi-horizon AI research report UI"
 
 **文件：**
 - 修改：`api/main.py`
-- 删除或迁移：`core/agents.py`
-- 修改：`core/stock_research.py`
-- 修改：`tests/test_stock_research.py`
+- 删除：`core/agents.py`
+- 删除：`core/stock_research.py`
+- 删除：`tests/test_stock_research.py`
+- 删除：`task_plan.md`
+- 删除：`findings.md`
+- 删除：`progress.md`
 - 修改：`README.md`
 - 修改：`docs/AI_CONTEXT.md`
 - 修改：`web/ARCHITECTURE.md`
@@ -1672,28 +1722,59 @@ rg -n '/api/research/\{code\}|/api/research/' web\src api tests
 
 预期：`web/src` 只出现新的 `/api/research/ai/...` 任务和报告端点。
 
-- [ ] **步骤 2：迁移旧流水线角色能力并移除重复实现**
+- [ ] **步骤 2：确认旧实现已被新链路完整覆盖**
 
-- 将 `stock_research.py` 改为兼容包装器，内部调用 `ResearchService` 或读取当前报告，不再维护第二套 prompt 流水线。
-- 使用 `apply_patch` 删除未跟踪 `core/agents.py` 中的简易三路 Agent；其职责已由 `research_analyzers.py` 和 `research_decision.py` 接管。删除前确认文件仍只有当前 26 行简易实现；若出现新的用户改动则停止并报告冲突。
-- 旧 `/api/research/{code}` 返回 410 或兼容读取最新报告，并在响应中提供新端点；不再同步执行五次 LLM 请求。
-- 保留 `agents/devil_advocate.md`、`agents/risk_control.md`、`agents/quality_review.md`，由新综合器加载。
-- 将 `tests/test_stock_research.py` 改为测试兼容包装器读取当前报告和无报告时的错误，不再断言已删除的 `STOCK_RESEARCH_PIPELINE`。
+先只读检查旧文件，不直接删除：
 
-- [ ] **步骤 3：更新架构与启动文档**
+```powershell
+rg -n 'stock_research|research_stock|STOCK_RESEARCH_PIPELINE|core\.agents|/api/research/\{code\}' api core tests web\src README.md docs
+Get-Content -Raw core\agents.py
+Get-Content -Raw task_plan.md
+Get-Content -Raw findings.md
+Get-Content -Raw progress.md
+```
 
-文档必须准确说明：Vite 模块化前端、两大页面部分、新 API、数据质量门槛、Z 哥权威计算、报告生命周期、无自动下单。删除仍声称前端是 CDN 单文件的内容。
+逐项确认：
 
-- [ ] **步骤 4：运行后端针对性测试**
+- `research_analyzers.py` 和 `research_decision.py` 已接管 `core/agents.py` 的简易多 Agent 职责；
+- `ResearchService`、新任务 API 和报告 API 已覆盖 `core/stock_research.py` 与旧 `/api/research/{code}`；
+- 新的模型、服务和 API 测试已覆盖 `tests/test_stock_research.py` 中仍有价值的行为；
+- 根目录三个临时规划文件的有效内容已经进入本规格、实现计划或正式架构文档；
+- `agents/devil_advocate.md`、`agents/risk_control.md`、`agents/quality_review.md`、`agents/technical_analysis.md` 仍被新链路复用，不得删除；历史研究备忘录和归档任务文档不得删除。
+
+任何待删除文件如果在实现期间出现未覆盖的新内容或新的用户修改，停止删除该文件并报告冲突，不得覆盖或强删。
+
+- [ ] **步骤 3：删除旧 AI 分析入口、重复实现和已覆盖的临时文件**
+
+在 `api/main.py` 删除旧 `research_stock` 导入和 `/api/research/{code}` 端点，只保留 `/api/research/ai/...` 新端点。使用 `apply_patch` 精确删除：
+
+- `core/agents.py`；
+- `core/stock_research.py`；
+- `tests/test_stock_research.py`；
+- 根目录 `task_plan.md`、`findings.md`、`progress.md`。
+
+删除后运行：
+
+```powershell
+rg -n 'stock_research|research_stock|STOCK_RESEARCH_PIPELINE|core\.agents|/api/research/\{code\}' api core tests web\src
+```
+
+预期：产品代码和测试中无旧实现、旧导入或旧端点引用；正式规格与迁移记录中对旧文件的说明可以保留。
+
+- [ ] **步骤 4：更新架构、启动与配置文档**
+
+文档必须准确说明：Vite 模块化前端、两大页面部分、新 API、数据质量门槛、Z 哥权威计算、报告生命周期、DeepSeek V4 Flash 默认配置、真实 API key 只存于 `.env` 或进程环境、无自动下单。删除仍声称前端是 CDN 单文件的内容。
+
+- [ ] **步骤 5：运行后端针对性测试**
 
 ```powershell
 $env:PYTHONDONTWRITEBYTECODE='1'
-.\.venv\Scripts\python.exe -m pytest tests\test_research_models.py tests\test_research_snapshot.py tests\test_research_zg.py tests\test_research_analyzers.py tests\test_research_decision.py tests\test_research_store.py tests\test_research_service.py tests\test_research_api.py tests\test_stock_research.py tests\test_llm_client.py -q -p no:cacheprovider
+.\.venv\Scripts\python.exe -m pytest tests\test_research_models.py tests\test_research_snapshot.py tests\test_research_zg.py tests\test_research_analyzers.py tests\test_research_decision.py tests\test_research_store.py tests\test_research_service.py tests\test_research_api.py tests\test_llm_client.py -q -p no:cacheprovider
 ```
 
 预期：全部通过。
 
-- [ ] **步骤 5：运行完整后端回归并对比已知基线**
+- [ ] **步骤 6：运行完整后端回归并对比已知基线**
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider
@@ -1701,7 +1782,7 @@ $env:PYTHONDONTWRITEBYTECODE='1'
 
 预期：研究相关测试全部通过；若 portfolio 的 7 个既有失败仍存在，失败数量不得超过基线，且堆栈仍只指向缺失的 attribution 接口。任何新增失败必须在继续前修复。
 
-- [ ] **步骤 6：运行前端测试与构建**
+- [ ] **步骤 7：运行前端测试与构建**
 
 ```powershell
 Set-Location web
@@ -1712,7 +1793,7 @@ Set-Location ..
 
 预期：Vitest 全部通过，Vite build 成功。
 
-- [ ] **步骤 7：启动本地服务并执行视觉验收**
+- [ ] **步骤 8：启动本地服务并执行视觉验收**
 
 ```powershell
 Start-Process -FilePath '.\.venv\Scripts\python.exe' -ArgumentList @('-m','uvicorn','api.main:app','--port','8000') -WindowStyle Hidden
@@ -1730,22 +1811,25 @@ Start-Process -FilePath 'npm.cmd' -ArgumentList @('run','dev','--','--port','300
 - 数据质量失败时没有买卖点；
 - 报告失效时顶部有明显状态。
 
-- [ ] **步骤 8：提交迁移、文档和最终验证改动**
+- [ ] **步骤 9：提交迁移、清理、文档和最终验证改动**
 
 ```powershell
-git add api\main.py core\stock_research.py tests\test_stock_research.py README.md docs\AI_CONTEXT.md web\ARCHITECTURE.md CHANGELOG.md
+git add -A -- api\main.py core\stock_research.py tests\test_stock_research.py README.md docs\AI_CONTEXT.md web\ARCHITECTURE.md CHANGELOG.md
 git diff --cached --check
 git commit -m "docs: finalize stock decision engine migration"
 ```
 
-- [ ] **步骤 9：检查分支最终状态**
+`core/agents.py` 和根目录三个临时文件原本未被 Git 跟踪，删除后不会进入暂存区；提交前仍需用 `Test-Path` 确认它们不存在。
+
+- [ ] **步骤 10：检查分支最终状态**
 
 ```powershell
 git status --short --branch
 git log --oneline --decorate -15
+Test-Path core\agents.py, task_plan.md, findings.md, progress.md
 ```
 
-预期：本计划创建和修改的文件已提交；最初存在的 Dashboard、Portfolio、sync_daily 和快捷方式相关改动仍被保留，且未混入本功能提交。
+预期：`Test-Path` 对四个已清理文件全部返回 `False`；本计划创建和修改的文件已提交；最初存在的 Dashboard、Portfolio、sync_daily 和快捷方式相关改动仍被保留，且未混入本功能提交。
 
 ---
 
@@ -1758,4 +1842,6 @@ git log --oneline --decorate -15
 - 页面严格分为 K 线图和 AI 研报两部分，默认信息量符合 V3 原型。
 - 字体、排版、响应式、focus 和颜色可访问性完成视觉验收。
 - 报告可持久化、查询历史、自动过期并被事件标记失效。
+- 默认 LLM 为 `deepseek-v4-flash`，结构化请求启用 JSON Output，thinking 可配置，真实 API key 未进入 Git、日志、测试或文档。
+- 旧 AI 分析端点、重复实现、对应旧测试和已被正式文档覆盖的根目录临时规划文件已清理；可复用提示词与历史研究资料仍保留。
 - 后端研究测试、前端测试和构建通过，没有新增全局回归失败。
