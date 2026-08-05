@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
 
@@ -184,14 +185,131 @@ def test_financial_period_dates_must_be_valid_and_unique(mode):
     _assert_all_horizons_blocked(gate)
 
 
+def test_empty_financial_periods_block_all_horizons():
+    gate = make_snapshot(
+        fundamentals={"as_of": "2026-06-30", "periods": []}
+    ).evaluate_quality()
+
+    assert "fundamentals_periods" in gate.missing_items
+    _assert_all_horizons_blocked(gate)
+
+
+@pytest.mark.parametrize(
+    "missing_field",
+    ["roe", "net_margin", "debt_ratio", "revenue", "net_profit"],
+)
+def test_financial_period_requires_every_metric(missing_field):
+    snapshot = make_snapshot()
+    fundamentals = dict(snapshot.fundamentals)
+    periods = [dict(period) for period in fundamentals["periods"]]
+    periods[0].pop(missing_field)
+    fundamentals["periods"] = periods
+
+    gate = make_snapshot(fundamentals=fundamentals).evaluate_quality()
+
+    assert "fundamentals_periods" in gate.missing_items
+    _assert_all_horizons_blocked(gate)
+
+
+@pytest.mark.parametrize(
+    "invalid_value",
+    ["", None, float("nan"), float("inf"), float("-inf"), "not-a-number", True],
+    ids=["empty", "none", "nan", "positive-inf", "negative-inf", "text", "bool"],
+)
+def test_financial_metric_must_be_parseable_finite_number(invalid_value):
+    snapshot = make_snapshot()
+    fundamentals = dict(snapshot.fundamentals)
+    periods = [dict(period) for period in fundamentals["periods"]]
+    periods[0]["roe"] = invalid_value
+    fundamentals["periods"] = periods
+
+    gate = make_snapshot(fundamentals=fundamentals).evaluate_quality()
+
+    assert "fundamentals_periods" in gate.missing_items
+    _assert_all_horizons_blocked(gate)
+
+
+def test_financial_debt_ratio_cannot_be_negative():
+    snapshot = make_snapshot()
+    fundamentals = dict(snapshot.fundamentals)
+    periods = [dict(period) for period in fundamentals["periods"]]
+    periods[0]["debt_ratio"] = -0.01
+    fundamentals["periods"] = periods
+
+    gate = make_snapshot(fundamentals=fundamentals).evaluate_quality()
+
+    assert "fundamentals_periods" in gate.missing_items
+    _assert_all_horizons_blocked(gate)
+
+
+def test_financial_numeric_strings_and_semantic_negative_values_are_valid():
+    snapshot = make_snapshot()
+    fundamentals = dict(snapshot.fundamentals)
+    periods = [dict(period) for period in fundamentals["periods"]]
+    periods[0].update(
+        {
+            "roe": "-1.5",
+            "net_margin": "-0.25",
+            "debt_ratio": "0",
+            "revenue": "-10",
+            "net_profit": "-2.5",
+        }
+    )
+    fundamentals["periods"] = periods
+
+    gate = make_snapshot(fundamentals=fundamentals).evaluate_quality()
+
+    assert "fundamentals_periods" not in gate.missing_items
+
+
+@pytest.mark.parametrize("mode", ["ascending", "duplicate"])
+def test_financial_periods_must_be_strictly_latest_first(mode):
+    snapshot = make_snapshot()
+    fundamentals = dict(snapshot.fundamentals)
+    periods = [dict(period) for period in fundamentals["periods"]]
+    if mode == "ascending":
+        periods.reverse()
+        fundamentals["as_of"] = periods[0]["period"]
+    else:
+        periods[1]["period"] = periods[0]["period"]
+    fundamentals["periods"] = periods
+
+    gate = make_snapshot(fundamentals=fundamentals).evaluate_quality()
+
+    assert "fundamentals_periods" in gate.missing_items
+    _assert_all_horizons_blocked(gate)
+
+
+def test_fundamentals_as_of_must_equal_latest_period():
+    snapshot = make_snapshot()
+    fundamentals = dict(snapshot.fundamentals)
+    fundamentals["as_of"] = "2026-06-29"
+
+    gate = make_snapshot(fundamentals=fundamentals).evaluate_quality()
+
+    assert "fundamentals_periods" in gate.missing_items
+    _assert_all_horizons_blocked(gate)
+
+
 def test_three_complete_financial_years_satisfy_long_history():
     snapshot = make_snapshot()
     fundamentals = {
         "as_of": "2026-06-30",
         "periods": [
-            {"period": "2025-12-31"},
-            {"period": "2024-12-31"},
-            {"period": "2023-12-31"},
+            {
+                "period": period,
+                "roe": 1.0,
+                "net_margin": 1.0,
+                "debt_ratio": 1.0,
+                "revenue": 1.0,
+                "net_profit": 1.0,
+            }
+            for period in (
+                "2026-06-30",
+                "2025-12-31",
+                "2024-12-31",
+                "2023-12-31",
+            )
         ],
     }
 
@@ -221,6 +339,130 @@ def test_portfolio_source_is_required_only_for_nonempty_portfolio():
 
     assert "source_portfolio" in populated_gate.missing_items
     assert "source_portfolio" not in empty_gate.missing_items
+
+
+def test_snapshot_sample_sources_cover_all_nonempty_fact_blocks():
+    snapshot = make_snapshot()
+    expected_prefixes = {
+        "identity:",
+        "kline:",
+        "fundamentals:",
+        "valuation:",
+        "industry_macro:",
+        "portfolio:",
+    }
+
+    assert {source.name.split(":", 1)[0] + ":" for source in snapshot.sources} == expected_prefixes
+    assert all(date.fromisoformat(source.as_of) <= snapshot.captured_at.date() for source in snapshot.sources)
+    assert all(source.fetched_at == snapshot.captured_at for source in snapshot.sources)
+
+
+@pytest.mark.parametrize(
+    ("block", "override"),
+    [
+        ("valuation", {"valuation": {"pe": 8.0}}),
+        ("industry_macro", {"industry_macro": {"industry": "银行"}}),
+        ("news_events", {"news_events": [{"title": "事件"}]}),
+    ],
+)
+def test_every_nonempty_fact_block_requires_matching_source(block, override):
+    snapshot = make_snapshot(**override)
+    sources = [source for source in snapshot.sources if not source.name.startswith(f"{block}:")]
+
+    gate = make_snapshot(**override, sources=sources).evaluate_quality()
+
+    assert f"source_{block}" in gate.missing_items
+    _assert_all_horizons_blocked(gate)
+
+
+def test_empty_optional_fact_blocks_do_not_require_sources():
+    snapshot = make_snapshot()
+    optional_prefixes = ("valuation:", "industry_macro:", "news_events:")
+    sources = [
+        source
+        for source in snapshot.sources
+        if not source.name.startswith(optional_prefixes)
+    ]
+
+    gate = make_snapshot(
+        valuation={},
+        industry_macro={},
+        news_events=[],
+        sources=sources,
+    ).evaluate_quality()
+
+    assert not any(item in gate.missing_items for item in (
+        "source_valuation",
+        "source_industry_macro",
+        "source_news_events",
+    ))
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("as_of", ""),
+        ("as_of", "not-a-date"),
+        ("fetched_at", datetime(2026, 8, 5)),
+        ("fetched_at", datetime(2026, 8, 5, tzinfo=timezone.utc) + timedelta(seconds=2)),
+    ],
+    ids=["empty-as-of", "invalid-as-of", "naive-fetched-at", "future-fetched-at"],
+)
+def test_source_timestamp_must_be_valid_and_not_future(field, value):
+    snapshot = make_snapshot()
+    sources = list(snapshot.sources)
+    index = next(
+        position
+        for position, source in enumerate(sources)
+        if source.name.startswith("identity:")
+    )
+    sources[index] = sources[index].model_copy(update={field: value})
+
+    gate = make_snapshot(sources=sources).evaluate_quality()
+
+    assert "source_identity" in gate.missing_items
+    _assert_all_horizons_blocked(gate)
+
+
+@pytest.mark.parametrize(
+    ("prefix", "wrong_as_of", "expected_item"),
+    [
+        ("kline:", "2026-08-03", "source_kline"),
+        ("fundamentals:", "2026-03-31", "source_fundamentals"),
+    ],
+)
+def test_critical_source_as_of_must_match_fact_date(prefix, wrong_as_of, expected_item):
+    snapshot = make_snapshot()
+    sources = [
+        source.model_copy(update={"as_of": wrong_as_of})
+        if source.name.startswith(prefix)
+        else source
+        for source in snapshot.sources
+    ]
+
+    gate = make_snapshot(sources=sources).evaluate_quality()
+
+    assert expected_item in gate.missing_items
+    _assert_all_horizons_blocked(gate)
+
+
+def test_identity_candidate_uses_database_mtime_and_actual_fetch_time(tmp_path):
+    database = tmp_path / "market.sqlite"
+    connection = sqlite3.connect(database)
+    connection.execute("CREATE TABLE stock_list (code TEXT, name TEXT)")
+    connection.execute("INSERT INTO stock_list VALUES ('600000', '浦发银行')")
+    connection.commit()
+    connection.close()
+    fixed_mtime = datetime(2026, 8, 4, 12, tzinfo=timezone.utc).timestamp()
+    os.utime(database, (fixed_mtime, fixed_mtime))
+
+    before = datetime.now().astimezone()
+    candidate = ProjectDataProvider(database).load_identity_candidates("600000")[0]
+    after = datetime.now().astimezone()
+
+    assert candidate.as_of == datetime.fromtimestamp(fixed_mtime).astimezone().date().isoformat()
+    assert before <= candidate.fetched_at <= after
+    assert candidate.fetched_at.utcoffset() is not None
 
 
 def test_snapshot_nested_price_is_immutable():
@@ -337,6 +579,8 @@ def test_missing_and_conflicting_data_score_and_block_every_horizon():
         "latest_price",
         "kline_120",
         "fundamentals_as_of",
+        "fundamentals_periods",
+        "source_fundamentals",
     ]
     assert gate.conflicts == ["price: source-a vs source-b"]
     assert gate.blocked_horizons == ["short", "medium", "long"]
@@ -355,6 +599,8 @@ def test_whitespace_identity_and_as_of_values_are_missing():
         "latest_price",
         "fundamentals_as_of",
         "fundamentals_periods",
+        "source_kline",
+        "source_fundamentals",
     ]
 
 
@@ -368,7 +614,7 @@ def test_latest_price_requires_positive_finite_number(invalid_price):
         price={"price": invalid_price, "as_of": "2026-08-04"}
     ).evaluate_quality()
 
-    assert gate.missing_items == ["latest_price"]
+    assert "latest_price" in gate.missing_items
 
 
 @pytest.mark.parametrize(
@@ -381,7 +627,7 @@ def test_latest_price_requires_iso_date_string(invalid_as_of):
         price={"price": 100.0, "as_of": invalid_as_of}
     ).evaluate_quality()
 
-    assert gate.missing_items == ["latest_price"]
+    assert "latest_price" in gate.missing_items
 
 
 @pytest.mark.parametrize("valid_price", [100, 100.5])
@@ -572,8 +818,15 @@ def test_project_provider_delegates_market_and_portfolio_loads(monkeypatch, tmp_
 
 
 def test_build_snapshot_assembles_four_fact_blocks_with_source_stamps(tmp_path):
-    provider = ProjectDataProvider(tmp_path / "unused.sqlite")
-    provider.load_identity = lambda code: {"code": "600000", "name": "浦发银行"}
+    database = tmp_path / "market.sqlite"
+    connection = sqlite3.connect(database)
+    connection.execute("CREATE TABLE stock_list (code TEXT, name TEXT)")
+    connection.execute("INSERT INTO stock_list VALUES ('600000', '浦发银行')")
+    connection.commit()
+    connection.close()
+    fixed_mtime = datetime(2026, 8, 4, 12, tzinfo=timezone.utc).timestamp()
+    os.utime(database, (fixed_mtime, fixed_mtime))
+    provider = ProjectDataProvider(database)
     provider.load_kline = lambda code: [
         {"date": "2026-08-01", "close": 98.0},
         {"date": "2026-08-04", "close": 100.0},
@@ -597,7 +850,10 @@ def test_build_snapshot_assembles_four_fact_blocks_with_source_stamps(tmp_path):
     assert snapshot.captured_at.utcoffset() is not None
     assert len(snapshot.sources) == 4
     sources = {source.name: source for source in snapshot.sources}
-    assert sources["identity:local_sqlite_stock_list"].as_of == ""
+    identity_source = sources["identity:local_sqlite_stock_list"]
+    assert identity_source.as_of == datetime.fromtimestamp(fixed_mtime).astimezone().date().isoformat()
+    assert identity_source.fetched_at <= snapshot.captured_at
+    assert identity_source.fetched_at.utcoffset() is not None
     assert sources["kline:project_data_fetcher"].as_of == "2026-08-04"
     assert sources["fundamentals:akshare_ths_financial_indicators"].as_of == "2026-06-30"
     assert sources["portfolio:local_state"].as_of == snapshot.captured_at.date().isoformat()

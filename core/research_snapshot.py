@@ -5,7 +5,7 @@ import sqlite3
 from collections.abc import Mapping
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from math import isclose, isfinite
 from pathlib import Path
 from typing import Annotated, Any
@@ -27,7 +27,9 @@ SOURCE_PRIORITY = {
 
 MARKET_MAX_AGE_DAYS = 7
 FUNDAMENTALS_MAX_AGE_DAYS = 180
+SOURCE_FETCH_FUTURE_TOLERANCE = timedelta(seconds=1)
 _QUARTER_ENDS = {(3, 31), (6, 30), (9, 30), (12, 31)}
+_FINANCIAL_METRICS = ("roe", "net_margin", "debt_ratio", "revenue", "net_profit")
 
 
 class FrozenDict(dict):
@@ -88,6 +90,7 @@ class SourcedFact:
     source_name: str
     as_of: str
     url: str = ""
+    fetched_at: datetime | None = None
 
 
 def _is_missing(value: Any) -> bool:
@@ -111,6 +114,16 @@ def _is_valid_number(value: Any, *, allow_zero: bool = False) -> bool:
     if type(value) not in {int, float} or not isfinite(value):
         return False
     return value >= 0 if allow_zero else value > 0
+
+
+def _parse_financial_number(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if isfinite(parsed) else None
 
 
 def _kline_is_valid(kline: list[dict], captured_date: date) -> bool:
@@ -138,7 +151,7 @@ def _kline_is_valid(kline: list[dict], captured_date: date) -> bool:
 
 def _financial_periods(snapshot: ResearchSnapshot) -> tuple[list[date], bool]:
     raw_periods = snapshot.fundamentals.get("periods", [])
-    if not isinstance(raw_periods, (list, tuple)):
+    if not isinstance(raw_periods, (list, tuple)) or not raw_periods:
         return [], False
     parsed: list[date] = []
     for period in raw_periods:
@@ -147,14 +160,55 @@ def _financial_periods(snapshot: ResearchSnapshot) -> tuple[list[date], bool]:
         period_date = _parse_iso_date(period.get("period"))
         if period_date is None or period_date > snapshot.captured_at.date():
             return [], False
+        metric_values = {
+            metric: _parse_financial_number(period.get(metric))
+            for metric in _FINANCIAL_METRICS
+        }
+        if any(value is None for value in metric_values.values()):
+            return [], False
+        if metric_values["debt_ratio"] < 0:
+            return [], False
         parsed.append(period_date)
-    return parsed, len(parsed) == len(set(parsed))
+    if len(parsed) != len(set(parsed)):
+        return [], False
+    if any(current <= following for current, following in zip(parsed, parsed[1:])):
+        return [], False
+    fundamentals_as_of = _parse_iso_date(snapshot.fundamentals.get("as_of"))
+    if fundamentals_as_of != parsed[0]:
+        return [], False
+    return parsed, True
 
 
 def _has_long_financial_history(periods: list[date]) -> bool:
     quarter_count = sum((value.month, value.day) in _QUARTER_ENDS for value in periods)
     annual_count = sum((value.month, value.day) == (12, 31) for value in periods)
     return quarter_count >= 8 or annual_count >= 3
+
+
+def _datetime_is_aware(value: datetime) -> bool:
+    return value.tzinfo is not None and value.utcoffset() is not None
+
+
+def _source_is_valid(
+    source: SourceStamp,
+    block: str,
+    snapshot: ResearchSnapshot,
+) -> bool:
+    source_date = _parse_iso_date(source.as_of)
+    captured_at = snapshot.captured_at
+    if source_date is None or source_date > captured_at.date():
+        return False
+    if not _datetime_is_aware(captured_at) or not _datetime_is_aware(source.fetched_at):
+        return False
+    if source.fetched_at.date() > captured_at.date():
+        return False
+    if source.fetched_at > captured_at + SOURCE_FETCH_FUTURE_TOLERANCE:
+        return False
+    if block == "kline" and source.as_of != snapshot.price.get("as_of"):
+        return False
+    if block == "fundamentals" and source.as_of != snapshot.fundamentals.get("as_of"):
+        return False
+    return True
 
 
 def merge_sourced_fact(
@@ -263,13 +317,25 @@ def evaluate_quality(snapshot: ResearchSnapshot) -> QualityGate:
     if not financial_periods_valid:
         missing_items.append("fundamentals_periods")
 
-    source_names = [source.name for source in snapshot.sources]
-    required_source_prefixes = ["identity:", "kline:", "fundamentals:"]
-    if snapshot.portfolio:
-        required_source_prefixes.append("portfolio:")
-    for prefix in required_source_prefixes:
-        if not any(name.startswith(prefix) for name in source_names):
-            missing_items.append(f"source_{prefix[:-1]}")
+    fact_blocks = {
+        "identity": bool(snapshot.code.strip() or snapshot.name.strip()),
+        "kline": bool(snapshot.kline),
+        "fundamentals": bool(snapshot.fundamentals),
+        "valuation": bool(snapshot.valuation),
+        "industry_macro": bool(snapshot.industry_macro),
+        "news_events": bool(snapshot.news_events),
+        "portfolio": bool(snapshot.portfolio),
+    }
+    for block, required in fact_blocks.items():
+        if not required:
+            continue
+        matching_sources = [
+            source
+            for source in snapshot.sources
+            if source.name.startswith(f"{block}:")
+        ]
+        if not any(_source_is_valid(source, block, snapshot) for source in matching_sources):
+            missing_items.append(f"source_{block}")
 
     blocked_horizons: list[str] = []
     score = 100 - 25 * len(missing_items) - 20 * len(conflicts)
@@ -340,44 +406,60 @@ class ProjectDataProvider:
         )
 
     def load_identity_candidates(self, code: str) -> list[SourcedFact]:
+        identity = self.load_identity(code)
+        fetched_at = datetime.now().astimezone()
+        try:
+            identity_as_of = datetime.fromtimestamp(
+                self.db_path.stat().st_mtime
+            ).astimezone().date().isoformat()
+        except OSError:
+            identity_as_of = ""
         return [
             SourcedFact(
-                value=self.load_identity(code),
+                value=identity,
                 source_category="structured_market_data",
                 source_name="identity:local_sqlite_stock_list",
-                as_of="",
+                as_of=identity_as_of,
+                fetched_at=fetched_at,
             )
         ]
 
     def load_kline_candidates(self, code: str) -> list[SourcedFact]:
         kline = self.load_kline(code)
+        fetched_at = datetime.now().astimezone()
         return [
             SourcedFact(
                 value=kline,
                 source_category="structured_market_data",
                 source_name="kline:project_data_fetcher",
                 as_of=str(kline[-1].get("date") or "") if kline else "",
+                fetched_at=fetched_at,
             )
         ]
 
     def load_fundamentals_candidates(self, code: str) -> list[SourcedFact]:
         fundamentals = self.load_fundamentals(code)
+        fetched_at = datetime.now().astimezone()
         return [
             SourcedFact(
                 value=fundamentals,
                 source_category="structured_market_data",
                 source_name="fundamentals:akshare_ths_financial_indicators",
                 as_of=str(fundamentals.get("as_of") or ""),
+                fetched_at=fetched_at,
             )
         ]
 
     def load_portfolio_candidates(self, code: str) -> list[SourcedFact]:
+        portfolio_data = self.load_portfolio(code)
+        fetched_at = datetime.now().astimezone()
         return [
             SourcedFact(
-                value=self.load_portfolio(code),
+                value=portfolio_data,
                 source_category="structured_market_data",
                 source_name="portfolio:local_state",
-                as_of="",
+                as_of=fetched_at.date().isoformat(),
+                fetched_at=fetched_at,
             )
         ]
 
@@ -413,25 +495,25 @@ class ProjectDataProvider:
             SourceStamp(
                 name=identity_fact.source_name,
                 as_of=identity_fact.as_of,
-                fetched_at=captured_at,
+                fetched_at=identity_fact.fetched_at or captured_at,
                 url=identity_fact.url,
             ),
             SourceStamp(
                 name=kline_fact.source_name,
                 as_of=kline_fact.as_of,
-                fetched_at=captured_at,
+                fetched_at=kline_fact.fetched_at or captured_at,
                 url=kline_fact.url,
             ),
             SourceStamp(
                 name=fundamentals_fact.source_name,
                 as_of=fundamentals_fact.as_of,
-                fetched_at=captured_at,
+                fetched_at=fundamentals_fact.fetched_at or captured_at,
                 url=fundamentals_fact.url,
             ),
             SourceStamp(
                 name=portfolio_fact.source_name,
                 as_of=portfolio_fact.as_of or captured_date,
-                fetched_at=captured_at,
+                fetched_at=portfolio_fact.fetched_at or captured_at,
                 url=portfolio_fact.url,
             ),
         ]

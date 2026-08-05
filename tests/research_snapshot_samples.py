@@ -51,7 +51,7 @@ def make_snapshot(**overrides: Any):
     sources = [
         SourceStamp(
             name="identity:local_sqlite_stock_list",
-            as_of="",
+            as_of="2026-08-04",
             fetched_at=captured_at,
         ),
         SourceStamp(
@@ -67,6 +67,16 @@ def make_snapshot(**overrides: Any):
         SourceStamp(
             name="portfolio:local_state",
             as_of="2026-08-05",
+            fetched_at=captured_at,
+        ),
+        SourceStamp(
+            name="valuation:sample_market_valuation",
+            as_of="2026-08-04",
+            fetched_at=captured_at,
+        ),
+        SourceStamp(
+            name="industry_macro:sample_industry_classification",
+            as_of="2026-06-30",
             fetched_at=captured_at,
         ),
     ]
