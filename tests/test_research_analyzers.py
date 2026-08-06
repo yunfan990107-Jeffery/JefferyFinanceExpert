@@ -1,0 +1,96 @@
+import asyncio
+import json
+import time
+
+from research_snapshot_samples import make_snapshot
+
+
+def test_analyzers_run_concurrently(monkeypatch):
+    from core.research_analyzers import run_analyzers
+
+    async def fake_chat(system_prompt, user_prompt, max_tokens=800, **kwargs):
+        await asyncio.sleep(0.05)
+        dimension = system_prompt.rsplit(":", 1)[-1].split("。", 1)[0]
+        return json.dumps(
+            {
+                "dimension": dimension,
+                "score": 70,
+                "summary": "ok",
+                "evidence": [],
+                "risks": [],
+                "details": "detail",
+                "failed": False,
+                "error": "",
+            }
+        )
+
+    monkeypatch.setattr("core.research_analyzers.achat", fake_chat)
+    started = time.perf_counter()
+    results = asyncio.run(run_analyzers(make_snapshot(), []))
+
+    assert len(results) == 4
+    assert time.perf_counter() - started < 0.15
+    assert all(not result.failed for result in results)
+
+
+def test_invalid_analyzer_result_degrades_only_that_dimension(monkeypatch):
+    from core.research_analyzers import run_analyzers
+
+    async def fake_chat(system_prompt, *_args, **_kwargs):
+        if ":technical。" in system_prompt:
+            return "not-json"
+        dimension = system_prompt.rsplit(":", 1)[-1].split("。", 1)[0]
+        return json.dumps(
+            {
+                "dimension": dimension,
+                "score": 60,
+                "summary": "ok",
+                "evidence": [],
+                "risks": [],
+                "details": "detail",
+            }
+        )
+
+    monkeypatch.setattr("core.research_analyzers.achat", fake_chat)
+    results = asyncio.run(run_analyzers(make_snapshot(), []))
+
+    failed = [result for result in results if result.failed]
+    assert [result.dimension for result in failed] == ["technical"]
+    assert failed[0].error == "ANALYZER_INVALID_OUTPUT"
+
+
+def test_default_deepseek_model(monkeypatch):
+    monkeypatch.delenv("LLM_MODEL", raising=False)
+    monkeypatch.delenv("LLM_BASE_URL", raising=False)
+    monkeypatch.delenv("LLM_THINKING", raising=False)
+    from core.config import Config
+
+    config = Config()
+    assert config.llm_model == "deepseek-v4-flash"
+    assert config.llm_base_url == "https://api.deepseek.com"
+    assert config.llm_thinking == "enabled"
+
+
+def test_chat_sends_json_and_thinking_options(monkeypatch):
+    from core import llm_client
+
+    captured = {}
+
+    class Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"choices": [{"message": {"content": "{}"}}]}
+
+    monkeypatch.setattr(type(llm_client.config), "llm_ready", lambda self: True)
+
+    def fake_post(_url, **kwargs):
+        captured.update(kwargs["json"])
+        return Response()
+
+    monkeypatch.setattr(llm_client.requests, "post", fake_post)
+    llm_client.chat("system", "user", json_mode=True, thinking="enabled")
+
+    assert captured["response_format"] == {"type": "json_object"}
+    assert captured["thinking"] == {"type": "enabled"}

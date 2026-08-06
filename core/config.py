@@ -1,7 +1,7 @@
 """配置加载：从 .env 读取飞书凭证与各表 token。"""
 from __future__ import annotations
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 try:
     from dotenv import load_dotenv
@@ -25,9 +25,16 @@ class Config:
     table_cognitive: str = os.getenv("TABLE_COGNITIVE", "")
 
     # LLM（复盘用，OpenAI 兼容 API）
-    llm_api_key: str = os.getenv("LLM_API_KEY", "")
-    llm_base_url: str = os.getenv("LLM_BASE_URL", "https://api.openai.com/v1")
-    llm_model: str = os.getenv("LLM_MODEL", "gpt-4o-mini")
+    llm_api_key: str = field(default_factory=lambda: os.getenv("LLM_API_KEY", ""))
+    llm_base_url: str = field(
+        default_factory=lambda: os.getenv("LLM_BASE_URL", "https://api.deepseek.com")
+    )
+    llm_model: str = field(
+        default_factory=lambda: os.getenv("LLM_MODEL", "deepseek-v4-flash")
+    )
+    llm_thinking: str = field(
+        default_factory=lambda: os.getenv("LLM_THINKING", "enabled")
+    )
 
     def is_ready(self) -> bool:
         return bool(self.app_id and self.app_secret and self.bitable_app_token)

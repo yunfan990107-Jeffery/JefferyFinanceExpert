@@ -10,6 +10,7 @@
 未配置 LLM 时自动降级为「返回提示词」，不报错。
 """
 from __future__ import annotations
+import asyncio
 import json
 from pathlib import Path
 import requests
@@ -31,7 +32,14 @@ def load_role(filename: str) -> str:
     return "你是投资分析系统的 AI 角色，请按要求输出，不给买卖建议。"
 
 
-def chat(system_prompt: str, user_prompt: str, max_tokens: int = 800) -> str:
+def chat(
+    system_prompt: str,
+    user_prompt: str,
+    max_tokens: int = 800,
+    *,
+    json_mode: bool = False,
+    thinking: str | None = None,
+) -> str:
     """通用 LLM 调用（OpenAI 兼容）。所有需要 AI 的功能都应走这里。
 
     未配置 LLM（config.llm_ready() 为 False）时降级：返回带提示词的占位文本，
@@ -43,21 +51,26 @@ def chat(system_prompt: str, user_prompt: str, max_tokens: int = 800) -> str:
             f"--- system ---\n{system_prompt}\n\n--- user ---\n{user_prompt}"
         )
     try:
+        payload = {
+            "model": config.llm_model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            "temperature": 0.3,
+            "max_tokens": max_tokens,
+        }
+        if thinking in {"enabled", "disabled"}:
+            payload["thinking"] = {"type": thinking}
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
         resp = requests.post(
             f"{config.llm_base_url}/chat/completions",
             headers={
                 "Authorization": f"Bearer {config.llm_api_key}",
                 "Content-Type": "application/json",
             },
-            json={
-                "model": config.llm_model,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-                "temperature": 0.3,
-                "max_tokens": max_tokens,
-            },
+            json=payload,
             timeout=60,
         )
         resp.raise_for_status()
@@ -70,6 +83,24 @@ def chat(system_prompt: str, user_prompt: str, max_tokens: int = 800) -> str:
     except (KeyError, IndexError, json.JSONDecodeError) as e:
         log_event("llm_error", level="error", error=str(e))
         return f"（LLM 返回格式异常：{e}）"
+
+
+async def achat(
+    system_prompt: str,
+    user_prompt: str,
+    max_tokens: int = 800,
+    *,
+    json_mode: bool = False,
+) -> str:
+    """Run the compatible synchronous client without blocking the event loop."""
+    return await asyncio.to_thread(
+        chat,
+        system_prompt,
+        user_prompt,
+        max_tokens,
+        json_mode=json_mode,
+        thinking=config.llm_thinking,
+    )
 
 
 def chat_with_tools(
