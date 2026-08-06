@@ -3,8 +3,9 @@
 测试缓存读写、接口契约、降级逻辑。
 """
 from __future__ import annotations
+import inspect
 import sqlite3
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -76,6 +77,19 @@ class TestPriceCache:
 
 
 class TestKlineCache:
+    @staticmethod
+    def _create_kline_database(database):
+        connection = sqlite3.connect(database)
+        connection.execute(
+            "CREATE TABLE daily_k (code TEXT, date TEXT, open REAL, high REAL, "
+            "low REAL, close REAL, volume REAL)"
+        )
+        connection.execute(
+            "CREATE TABLE kline_cache (code TEXT, date TEXT, open REAL, high REAL, "
+            "low REAL, close REAL, volume REAL, PRIMARY KEY (code, date))"
+        )
+        return connection
+
     def test_kline_write_and_read(self):
         from core.data_fetcher import _get_conn, _init_cache_tables
         _init_cache_tables()
@@ -94,6 +108,125 @@ class TestKlineCache:
         conn2.close()
         assert len(rows) == 1
         assert rows[0]["close"] == 12.3
+
+    def test_metadata_identifies_daily_k_source(self, tmp_path, monkeypatch):
+        from core import data_fetcher
+
+        database = tmp_path / "market.sqlite"
+        connection = self._create_kline_database(database)
+        for day in range(1, 6):
+            connection.execute(
+                "INSERT INTO daily_k VALUES (?, ?, ?, ?, ?, ?, ?)",
+                ("600000", f"{date.today():%Y-%m}-{day:02d}", 9, 11, 8, 10, 100),
+            )
+        connection.commit()
+        connection.close()
+        monkeypatch.setattr(data_fetcher, "CACHE_DB", database)
+
+        result = data_fetcher.get_kline_with_source("600000", days=5)
+
+        assert result["source_id"] == "daily_k"
+        assert result["source_category"] == "structured_market_data"
+        assert result["data"] == data_fetcher.get_kline("600000", days=5)
+        assert result["fetched_at"].utcoffset() is not None
+
+    def test_metadata_identifies_kline_cache_source(self, tmp_path, monkeypatch):
+        from core import data_fetcher
+
+        database = tmp_path / "market.sqlite"
+        connection = self._create_kline_database(database)
+        for offset in range(5):
+            connection.execute(
+                "INSERT INTO kline_cache VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    "600000",
+                    (date.today() - timedelta(days=4 - offset)).isoformat(),
+                    9,
+                    11,
+                    8,
+                    10,
+                    100,
+                ),
+            )
+        connection.commit()
+        connection.close()
+        monkeypatch.setattr(data_fetcher, "CACHE_DB", database)
+        monkeypatch.setattr(data_fetcher, "_get_ak", lambda: pytest.fail("unexpected fetch"))
+
+        result = data_fetcher.get_kline_with_source("600000", days=5)
+
+        assert result["source_id"] == "kline_cache"
+        assert len(result["data"]) == 5
+
+    def test_metadata_identifies_akshare_source(self, tmp_path, monkeypatch):
+        from core import data_fetcher
+
+        database = tmp_path / "market.sqlite"
+        self._create_kline_database(database).close()
+        monkeypatch.setattr(data_fetcher, "CACHE_DB", database)
+
+        class FakeAk:
+            @staticmethod
+            def stock_zh_a_hist(**kwargs):
+                return pd.DataFrame(
+                    [
+                        {
+                            "日期": (date.today() - timedelta(days=4 - offset)).isoformat(),
+                            "开盘": 9,
+                            "最高": 11,
+                            "最低": 8,
+                            "收盘": 10,
+                            "成交量": 100,
+                        }
+                        for offset in range(5)
+                    ]
+                )
+
+        monkeypatch.setattr(data_fetcher, "_get_ak", lambda: FakeAk())
+
+        result = data_fetcher.get_kline_with_source("600000", days=5)
+
+        assert result["source_id"] == "akshare_stock_zh_a_hist"
+        assert len(result["data"]) == 5
+
+    def test_failed_akshare_fetch_reports_cached_source(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        from core import data_fetcher
+
+        database = tmp_path / "market.sqlite"
+        connection = self._create_kline_database(database)
+        connection.execute(
+            "INSERT INTO kline_cache VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ("600000", date.today().isoformat(), 9, 11, 8, 10, 100),
+        )
+        connection.commit()
+        connection.close()
+        monkeypatch.setattr(data_fetcher, "CACHE_DB", database)
+
+        class FakeAk:
+            @staticmethod
+            def stock_zh_a_hist(**kwargs):
+                raise RuntimeError("upstream detail")
+
+        monkeypatch.setattr(data_fetcher, "_get_ak", lambda: FakeAk())
+
+        with caplog.at_level("WARNING", logger=data_fetcher.__name__):
+            result = data_fetcher.get_kline_with_source("600000", days=5)
+
+        assert result["source_id"] == "kline_cache"
+        assert len(result["data"]) == 1
+        assert "kline fetch failed for 600000: RuntimeError" in caplog.text
+
+    def test_installed_akshare_supports_financial_analysis_interface(self):
+        from core import data_fetcher
+
+        ak = data_fetcher._get_ak()
+        if ak is None:
+            pytest.skip("AkShare is not installed")
+        interface = getattr(ak, "stock_financial_analysis_indicator_em", None)
+        assert callable(interface)
+        assert list(inspect.signature(interface).parameters)[:2] == ["symbol", "indicator"]
 
 
 class TestInterfaceContract:
@@ -148,23 +281,79 @@ class TestFinancialHistory:
 
         class FakeAk:
             @staticmethod
-            def stock_financial_indicators_ths(*, symbol):
-                assert symbol == "600000"
+            def stock_financial_analysis_indicator_em(*, symbol, indicator):
+                assert symbol == "600000.SH"
+                assert indicator == "按报告期"
                 return frame
 
         monkeypatch.setattr(data_fetcher, "_get_ak", lambda: FakeAk())
         return data_fetcher
 
+    @pytest.mark.parametrize(
+        ("code", "expected_symbol"),
+        [
+            ("600000", "600000.SH"),
+            ("000001", "000001.SZ"),
+            ("430047", "430047.BJ"),
+            ("920118", "920118.BJ"),
+        ],
+    )
+    def test_uses_real_em_interface_and_market_symbol(self, monkeypatch, code, expected_symbol):
+        from core import data_fetcher
+
+        calls = []
+
+        class FakeAk:
+            @staticmethod
+            def stock_financial_analysis_indicator_em(*, symbol, indicator):
+                calls.append((symbol, indicator))
+                return pd.DataFrame(
+                    [{"REPORT_DATE": "2026-06-30", "ROEJQ": 1, "XSJLL": 2,
+                      "ZCFZL": 3, "TOTALOPERATEREVE": 4, "PARENTNETPROFIT": 5}]
+                )
+
+        monkeypatch.setattr(data_fetcher, "_get_ak", lambda: FakeAk())
+
+        result = data_fetcher.get_financial_history(code)
+
+        assert calls == [(expected_symbol, "按报告期")]
+        assert result["periods"][0]["roe"] == 1
+
+    def test_unknown_market_code_returns_empty(self, monkeypatch):
+        from core import data_fetcher
+        monkeypatch.setattr(data_fetcher, "_get_ak", lambda: object())
+
+        assert data_fetcher.get_financial_history("100001") == {"as_of": "", "periods": []}
+
+    def test_fetch_failure_logs_warning_without_exception_details(
+        self, monkeypatch, caplog
+    ):
+        from core import data_fetcher
+
+        class FakeAk:
+            @staticmethod
+            def stock_financial_analysis_indicator_em(*, symbol, indicator):
+                raise RuntimeError("sensitive-upstream-detail")
+
+        monkeypatch.setattr(data_fetcher, "_get_ak", lambda: FakeAk())
+
+        with caplog.at_level("WARNING", logger=data_fetcher.__name__):
+            result = data_fetcher.get_financial_history("600000")
+
+        assert result == {"as_of": "", "periods": []}
+        assert "financial history fetch failed for 600000.SH: RuntimeError" in caplog.text
+        assert "sensitive-upstream-detail" not in caplog.text
+
     def test_returns_most_recent_periods_first_and_truncates(self, monkeypatch):
         dates = pd.date_range("2023-03-31", periods=14, freq="QE")
         frame = pd.DataFrame(
             {
-                "报告期": dates.astype(str),
-                "净资产收益率": list(range(14)),
-                "净利润率": [20.0] * 14,
-                "资产负债率": [40.0] * 14,
-                "营业总收入": [100.0] * 14,
-                "归母净利润": [10.0] * 14,
+                "REPORT_DATE": dates.astype(str),
+                "ROEJQ": list(range(14)),
+                "XSJLL": [20.0] * 14,
+                "ZCFZL": [40.0] * 14,
+                "TOTALOPERATEREVE": [100.0] * 14,
+                "PARENTNETPROFIT": [10.0] * 14,
             }
         )
         data_fetcher = self._install_frame(monkeypatch, frame.sample(frac=1, random_state=7))

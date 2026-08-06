@@ -50,32 +50,32 @@ def make_snapshot(**overrides: Any):
     ]
     sources = [
         SourceStamp(
-            name="identity:local_sqlite_stock_list",
+            name="identity:structured_market_data:local_sqlite_stock_list",
             as_of="2026-08-04",
             fetched_at=captured_at,
         ),
         SourceStamp(
-            name="kline:project_data_fetcher",
+            name="kline:structured_market_data:daily_k",
             as_of="2026-08-04",
             fetched_at=captured_at,
         ),
         SourceStamp(
-            name="fundamentals:akshare_ths_financial_indicators",
+            name="fundamentals:structured_market_data:akshare_stock_financial_analysis_indicator_em",
             as_of="2026-06-30",
             fetched_at=captured_at,
         ),
         SourceStamp(
-            name="portfolio:local_state",
+            name="portfolio:structured_market_data:local_state",
             as_of="2026-08-05",
             fetched_at=captured_at,
         ),
         SourceStamp(
-            name="valuation:sample_market_valuation",
+            name="valuation:structured_market_data:sample_market_valuation",
             as_of="2026-08-04",
             fetched_at=captured_at,
         ),
         SourceStamp(
-            name="industry_macro:sample_industry_classification",
+            name="industry_macro:structured_market_data:sample_industry_classification",
             as_of="2026-06-30",
             fetched_at=captured_at,
         ),

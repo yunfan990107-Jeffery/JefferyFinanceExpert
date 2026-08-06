@@ -5,15 +5,18 @@
 """
 from __future__ import annotations
 import json
+import logging
 import sqlite3
 import warnings
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from numbers import Number
 from pathlib import Path
 
 import pandas as pd
 
 from .config import config
+
+logger = logging.getLogger(__name__)
 
 # ── 缓存路径 ────────────────────────────────────────────────────
 CACHE_DIR = Path(__file__).resolve().parent.parent / "data"
@@ -146,7 +149,17 @@ def get_price(code: str) -> dict:
         return {"code": code, "price": None, "error": str(e)}
 
 
-def get_kline(code: str, days: int = 300) -> list[dict]:
+def _kline_payload(data: list[dict], source_id: str) -> dict:
+    return {
+        "data": data,
+        "source_id": source_id,
+        "source_category": "structured_market_data",
+        "as_of": str(data[-1].get("date") or "") if data else "",
+        "fetched_at": datetime.now().astimezone(),
+    }
+
+
+def get_kline_with_source(code: str, days: int = 300) -> dict:
     """获取日K线数据（优先本地 SQLite daily_k 表，毫秒级）。
 
     Returns:
@@ -165,7 +178,7 @@ def get_kline(code: str, days: int = 300) -> list[dict]:
         ).fetchall()
         if len(rows) >= min(days, 5):
             conn.close()
-            return [_kline_row_to_dict(r) for r in rows[-days:]]
+            return _kline_payload([_kline_row_to_dict(r) for r in rows[-days:]], "daily_k")
     except sqlite3.OperationalError:
         pass  # daily_k 表尚未构建，跳过
 
@@ -176,14 +189,16 @@ def get_kline(code: str, days: int = 300) -> list[dict]:
     ).fetchall()
     if len(rows) >= min(days, 200):
         conn.close()
-        return [_kline_row_to_dict(r) for r in rows[-days:]]
+        return _kline_payload([_kline_row_to_dict(r) for r in rows[-days:]], "kline_cache")
 
     # 3) 调 AkShare（兜底）
     ak = _get_ak()
     if ak is None:
         conn.close()
-        return [_kline_row_to_dict(r) for r in rows]
+        data = [_kline_row_to_dict(r) for r in rows]
+        return _kline_payload(data, "kline_cache" if data else "no_upstream")
 
+    fetched_from_akshare = False
     try:
         df = ak.stock_zh_a_hist(
             symbol=code, period="daily",
@@ -199,8 +214,9 @@ def get_kline(code: str, days: int = 300) -> list[dict]:
                  float(r["最低"]), float(r["收盘"]), float(r["成交量"])),
             )
         conn.commit()
-    except Exception:
-        pass
+        fetched_from_akshare = not df.empty
+    except Exception as exc:
+        logger.warning("AkShare kline fetch failed for %s: %s", code, type(exc).__name__)
     finally:
         conn.close()
 
@@ -211,7 +227,16 @@ def get_kline(code: str, days: int = 300) -> list[dict]:
         (code, start.isoformat()),
     ).fetchall()
     conn2.close()
-    return [_kline_row_to_dict(r) for r in rows2[-days:]]
+    data = [_kline_row_to_dict(r) for r in rows2[-days:]]
+    source_id = "akshare_stock_zh_a_hist" if fetched_from_akshare and data else (
+        "kline_cache" if data else "no_upstream"
+    )
+    return _kline_payload(data, source_id)
+
+
+def get_kline(code: str, days: int = 300) -> list[dict]:
+    """Backward-compatible kline data-only API."""
+    return get_kline_with_source(code, days)["data"]
 
 
 def _kline_row_to_dict(row) -> dict:
@@ -279,31 +304,38 @@ def get_fundamentals(code: str) -> dict:
 
 def get_financial_history(code: str, periods: int = 12) -> dict:
     """获取最近若干报告期的关键财务指标，按报告期由近到远返回。"""
+    symbol = _financial_analysis_symbol(code)
+    if symbol is None:
+        return {"as_of": "", "periods": []}
     ak = _get_ak()
     if ak is None:
         return {"as_of": "", "periods": []}
 
     try:
-        frame = ak.stock_financial_indicators_ths(symbol=code)
-    except Exception:
+        frame = ak.stock_financial_analysis_indicator_em(
+            symbol=symbol,
+            indicator="按报告期",
+        )
+    except Exception as exc:
+        logger.warning("AkShare financial history fetch failed for %s: %s", symbol, type(exc).__name__)
         return {"as_of": "", "periods": []}
     if frame is None or frame.empty:
         return {"as_of": "", "periods": []}
 
     period_sources = [
         frame[column]
-        for column in ("报告期", "报告日期", "日期")
+        for column in ("REPORT_DATE", "报告期", "报告日期", "日期")
         if column in frame.columns
     ]
     if not isinstance(frame.index, pd.RangeIndex):
         period_sources.append(pd.Series(frame.index, index=frame.index))
 
     field_map = {
-        "roe": "净资产收益率",
-        "net_margin": "净利润率",
-        "debt_ratio": "资产负债率",
-        "revenue": "营业总收入",
-        "net_profit": "归母净利润",
+        "roe": "ROEJQ",
+        "net_margin": "XSJLL",
+        "debt_ratio": "ZCFZL",
+        "revenue": "TOTALOPERATEREVE",
+        "net_profit": "PARENTNETPROFIT",
     }
 
     rows = []
@@ -330,6 +362,24 @@ def get_financial_history(code: str, periods: int = 12) -> dict:
         rows.sort(key=lambda item: item["period"], reverse=True)
     rows = rows[:max(0, periods)]
     return {"as_of": rows[0]["period"] if rows else "", "periods": rows}
+
+
+def _financial_analysis_symbol(code: str) -> str | None:
+    clean = code.strip().upper().replace(".", "")
+    for prefix in ("SH", "SZ", "BJ"):
+        if clean.startswith(prefix):
+            clean = clean[2:]
+            break
+    for suffix in ("SH", "SZ", "BJ"):
+        if clean.endswith(suffix):
+            clean = clean[:-2]
+            break
+    if len(clean) != 6 or not clean.isdigit():
+        return None
+    market = "BJ" if clean.startswith("920") else {
+        "6": "SH", "0": "SZ", "3": "SZ", "4": "BJ", "8": "BJ"
+    }.get(clean[0])
+    return f"{clean}.{market}" if market else None
 
 
 def _normalise_report_period(value) -> str:

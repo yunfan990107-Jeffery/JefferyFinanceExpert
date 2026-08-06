@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
@@ -66,6 +67,11 @@ def test_invalid_kline_field_blocks_all_horizons(field, value):
     snapshot = make_snapshot()
     kline = [dict(row) for row in snapshot.kline]
     kline[10][field] = value
+
+    if isinstance(value, float) and not math.isfinite(value):
+        with pytest.raises(ValidationError):
+            make_snapshot(kline=kline)
+        return
 
     gate = make_snapshot(kline=kline).evaluate_quality()
 
@@ -145,7 +151,16 @@ def test_financial_data_older_than_180_days_is_stale():
     gate = make_snapshot(fundamentals=fundamentals).evaluate_quality()
 
     assert "fundamentals_as_of" in gate.stale_items
+    assert gate.score < 100
     _assert_all_horizons_blocked(gate)
+
+
+def test_snapshot_rejects_non_json_fact_value():
+    class MutableCustomValue:
+        pass
+
+    with pytest.raises(ValidationError):
+        make_snapshot(valuation={"custom": MutableCustomValue()})
 
 
 @pytest.mark.parametrize("future_block", ["market", "fundamentals"])
@@ -222,6 +237,11 @@ def test_financial_metric_must_be_parseable_finite_number(invalid_value):
     periods = [dict(period) for period in fundamentals["periods"]]
     periods[0]["roe"] = invalid_value
     fundamentals["periods"] = periods
+
+    if isinstance(invalid_value, float) and not math.isfinite(invalid_value):
+        with pytest.raises(ValidationError):
+            make_snapshot(fundamentals=fundamentals)
+        return
 
     gate = make_snapshot(fundamentals=fundamentals).evaluate_quality()
 
@@ -355,6 +375,30 @@ def test_snapshot_sample_sources_cover_all_nonempty_fact_blocks():
     assert {source.name.split(":", 1)[0] + ":" for source in snapshot.sources} == expected_prefixes
     assert all(date.fromisoformat(source.as_of) <= snapshot.captured_at.date() for source in snapshot.sources)
     assert all(source.fetched_at == snapshot.captured_at for source in snapshot.sources)
+
+
+@pytest.mark.parametrize(
+    "invalid_name",
+    [
+        "identity:local_sqlite_stock_list",
+        "identity:unsupported:local_sqlite_stock_list",
+        "identity:structured_market_data:",
+    ],
+    ids=["missing-category", "unsupported-category", "missing-source-id"],
+)
+def test_quality_rejects_malformed_or_unsupported_persisted_source_category(invalid_name):
+    snapshot = make_snapshot()
+    sources = [
+        source.model_copy(update={"name": invalid_name})
+        if source.name.startswith("identity:")
+        else source
+        for source in snapshot.sources
+    ]
+
+    gate = make_snapshot(sources=sources).evaluate_quality()
+
+    assert "source_identity" in gate.missing_items
+    _assert_all_horizons_blocked(gate)
 
 
 @pytest.mark.parametrize(
@@ -554,6 +598,77 @@ def test_snapshot_serialization_round_trip_remains_deeply_frozen():
         restored.fundamentals["periods"][0]["period"] = "2020-01-01"
 
 
+def test_sourced_fact_value_is_json_serializable_and_deeply_frozen():
+    from core.research_snapshot import SourcedFact
+
+    fact = SourcedFact(
+        value={"nested": [{"metric": 1.0}]},
+        source_category="structured_market_data",
+        source_name="kline:structured_market_data:test",
+        as_of="2026-08-04",
+        fetched_at=datetime(2026, 8, 5, tzinfo=timezone.utc),
+    )
+
+    assert json.loads(fact.model_dump_json())["value"] == {
+        "nested": [{"metric": 1.0}]
+    }
+    with pytest.raises((TypeError, AttributeError)):
+        fact.value["nested"][0]["metric"] = 2.0
+
+
+@pytest.mark.parametrize("missing_field", ["source_category", "source_name", "fetched_at"])
+def test_sourced_fact_requires_source_category_name_and_fetched_at(missing_field):
+    from core.research_snapshot import SourcedFact
+
+    values = {
+        "value": 1.0,
+        "source_category": "structured_market_data",
+        "source_name": "kline:structured_market_data:test",
+        "as_of": "2026-08-04",
+        "fetched_at": datetime(2026, 8, 5, tzinfo=timezone.utc),
+    }
+    del values[missing_field]
+
+    with pytest.raises(ValidationError):
+        SourcedFact.model_validate(values)
+
+
+@pytest.mark.parametrize(
+    "source_name",
+    ["kline:other_media:test", "kline:structured_market_data"],
+    ids=["category-mismatch", "not-three-part"],
+)
+def test_sourced_fact_name_persists_matching_category(source_name):
+    from core.research_snapshot import SourcedFact
+
+    with pytest.raises(ValidationError):
+        SourcedFact(
+            value=1.0,
+            source_category="structured_market_data",
+            source_name=source_name,
+            as_of="2026-08-04",
+            fetched_at=datetime(2026, 8, 5, tzinfo=timezone.utc),
+        )
+
+
+@pytest.mark.parametrize(
+    "invalid_value",
+    [object(), {"set"}, float("nan"), float("inf"), float("-inf")],
+    ids=["custom-object", "set", "nan", "positive-inf", "negative-inf"],
+)
+def test_sourced_fact_rejects_non_json_values(invalid_value):
+    from core.research_snapshot import SourcedFact
+
+    with pytest.raises(ValidationError):
+        SourcedFact(
+            value=invalid_value,
+            source_category="structured_market_data",
+            source_name="kline:structured_market_data:test",
+            as_of="2026-08-04",
+            fetched_at=datetime(2026, 8, 5, tzinfo=timezone.utc),
+        )
+
+
 def test_empty_kline_blocks_every_horizon():
     gate = make_snapshot(kline=[]).evaluate_quality()
 
@@ -655,6 +770,10 @@ def test_whitespace_identity_and_as_of_values_are_missing():
     ids=["empty", "numeric-string", "nan", "positive-inf", "negative-inf", "zero", "negative", "bool"],
 )
 def test_latest_price_requires_positive_finite_number(invalid_price):
+    if isinstance(invalid_price, float) and not math.isfinite(invalid_price):
+        with pytest.raises(ValidationError):
+            make_snapshot(price={"price": invalid_price, "as_of": "2026-08-04"})
+        return
     gate = make_snapshot(
         price={"price": invalid_price, "as_of": "2026-08-04"}
     ).evaluate_quality()
@@ -862,7 +981,7 @@ def test_project_provider_delegates_market_and_portfolio_loads(monkeypatch, tmp_
     assert provider.load_portfolio("sh600000") == {"code": "600000", "cost": 105.0}
 
 
-def test_build_snapshot_assembles_four_fact_blocks_with_source_stamps(tmp_path):
+def test_build_snapshot_assembles_four_fact_blocks_with_source_stamps(tmp_path, monkeypatch):
     database = tmp_path / "market.sqlite"
     connection = sqlite3.connect(database)
     connection.execute("CREATE TABLE stock_list (code TEXT, name TEXT)")
@@ -872,10 +991,20 @@ def test_build_snapshot_assembles_four_fact_blocks_with_source_stamps(tmp_path):
     fixed_mtime = datetime(2026, 8, 4, 12, tzinfo=timezone.utc).timestamp()
     os.utime(database, (fixed_mtime, fixed_mtime))
     provider = ProjectDataProvider(database)
-    provider.load_kline = lambda code: [
-        {"date": "2026-08-01", "close": 98.0},
-        {"date": "2026-08-04", "close": 100.0},
-    ]
+    fetched_at = datetime(2026, 8, 5, tzinfo=timezone.utc)
+    monkeypatch.setattr(
+        "core.research_snapshot.data_fetcher.get_kline_with_source",
+        lambda code, days: {
+            "data": [
+                {"date": "2026-08-01", "close": 98.0},
+                {"date": "2026-08-04", "close": 100.0},
+            ],
+            "source_id": "daily_k",
+            "source_category": "structured_market_data",
+            "as_of": "2026-08-04",
+            "fetched_at": fetched_at,
+        },
+    )
     provider.load_fundamentals = lambda code: {
         "as_of": "2026-06-30",
         "periods": [{"period": "2026-06-30"}],
@@ -895,13 +1024,13 @@ def test_build_snapshot_assembles_four_fact_blocks_with_source_stamps(tmp_path):
     assert snapshot.captured_at.utcoffset() is not None
     assert len(snapshot.sources) == 4
     sources = {source.name: source for source in snapshot.sources}
-    identity_source = sources["identity:local_sqlite_stock_list"]
+    identity_source = sources["identity:structured_market_data:local_sqlite_stock_list"]
     assert identity_source.as_of == datetime.fromtimestamp(fixed_mtime).astimezone().date().isoformat()
     assert identity_source.fetched_at <= snapshot.captured_at
     assert identity_source.fetched_at.utcoffset() is not None
-    assert sources["kline:project_data_fetcher"].as_of == "2026-08-04"
-    assert sources["fundamentals:akshare_ths_financial_indicators"].as_of == "2026-06-30"
-    assert sources["portfolio:local_state"].as_of == snapshot.captured_at.date().isoformat()
+    assert sources["kline:structured_market_data:daily_k"].as_of == "2026-08-04"
+    assert sources["fundamentals:structured_market_data:akshare_stock_financial_analysis_indicator_em"].as_of == "2026-06-30"
+    assert sources["portfolio:structured_market_data:local_state"].as_of == snapshot.captured_at.date().isoformat()
 
 
 def test_build_snapshot_propagates_equal_priority_candidate_conflict(tmp_path):
@@ -916,44 +1045,52 @@ def test_build_snapshot_propagates_equal_priority_candidate_conflict(tmp_path):
         SourcedFact(
             value={"code": "600000", "name": "浦发银行"},
             source_category="structured_market_data",
-            source_name="identity:source-a",
+            source_name="identity:structured_market_data:source-a",
             as_of="",
+            fetched_at=base.captured_at,
         )
     ]
     provider.load_kline_candidates = lambda code: [
         SourcedFact(
             value=kline_a,
             source_category="structured_market_data",
-            source_name="kline:source-a",
+            source_name="kline:structured_market_data:source-a",
             as_of="2026-08-04",
+            fetched_at=base.captured_at,
         ),
         SourcedFact(
             value=kline_b,
             source_category="structured_market_data",
-            source_name="kline:source-b",
+            source_name="kline:structured_market_data:source-b",
             as_of="2026-08-04",
+            fetched_at=base.captured_at,
         ),
     ]
     provider.load_fundamentals_candidates = lambda code: [
         SourcedFact(
             value=base.fundamentals,
             source_category="structured_market_data",
-            source_name="fundamentals:source-a",
+            source_name="fundamentals:structured_market_data:source-a",
             as_of="2026-06-30",
+            fetched_at=base.captured_at,
         )
     ]
     provider.load_portfolio_candidates = lambda code: [
         SourcedFact(
             value={},
             source_category="structured_market_data",
-            source_name="portfolio:source-a",
+            source_name="portfolio:structured_market_data:source-a",
             as_of="",
+            fetched_at=base.captured_at,
         )
     ]
 
     snapshot = asyncio.run(provider.build_snapshot("600000"))
     gate = snapshot.evaluate_quality()
 
-    assert snapshot.data_conflicts == ("kline: kline:source-a vs kline:source-b",)
+    assert snapshot.data_conflicts == (
+        "kline: kline:structured_market_data:source-a vs "
+        "kline:structured_market_data:source-b",
+    )
     assert gate.conflicts == list(snapshot.data_conflicts)
     _assert_all_horizons_blocked(gate)

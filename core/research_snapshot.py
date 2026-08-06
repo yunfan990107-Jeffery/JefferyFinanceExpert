@@ -4,13 +4,19 @@ import asyncio
 import sqlite3
 from collections.abc import Mapping
 from contextlib import closing
-from dataclasses import dataclass
 from datetime import date, datetime
 from math import isclose, isfinite
 from pathlib import Path
 from typing import Annotated, Any
 
-from pydantic import AfterValidator, ConfigDict, PlainSerializer
+from pydantic import (
+    AfterValidator,
+    BeforeValidator,
+    ConfigDict,
+    JsonValue,
+    PlainSerializer,
+    model_validator,
+)
 
 from . import data_fetcher, portfolio
 from .research_models import QualityGate, SourceStamp, StrictModel
@@ -64,9 +70,29 @@ def _as_list(value: Any) -> list:
     return list(value)
 
 
-FrozenMapping = Annotated[dict[str, Any], AfterValidator(_deep_freeze)]
+def _json_compatible_input(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {key: _json_compatible_input(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_compatible_input(item) for item in value]
+    return value
+
+
+JsonFact = Annotated[
+    JsonValue,
+    BeforeValidator(_json_compatible_input),
+    AfterValidator(_deep_freeze),
+    PlainSerializer(_json_compatible_input, return_type=JsonValue),
+]
+FrozenMapping = Annotated[
+    dict[str, JsonValue],
+    BeforeValidator(_json_compatible_input),
+    AfterValidator(_deep_freeze),
+    PlainSerializer(_json_compatible_input, return_type=dict),
+]
 FrozenMappingList = Annotated[
     list[FrozenMapping],
+    BeforeValidator(_json_compatible_input),
     AfterValidator(_deep_freeze),
     PlainSerializer(_as_list, return_type=list),
 ]
@@ -82,14 +108,26 @@ FrozenStringList = Annotated[
 ]
 
 
-@dataclass(frozen=True)
-class SourcedFact:
-    value: Any
+class SourcedFact(StrictModel):
+    value: JsonFact
     source_category: str
     source_name: str
     as_of: str
     url: str = ""
-    fetched_at: datetime | None = None
+    fetched_at: datetime
+
+    @model_validator(mode="after")
+    def validate_source_metadata(self):
+        if self.source_category not in SOURCE_PRIORITY:
+            raise ValueError("unsupported source category")
+        source_parts = self.source_name.split(":")
+        if len(source_parts) != 3 or any(not part.strip() for part in source_parts):
+            raise ValueError("source name must be <block>:<source_category>:<source_id>")
+        if source_parts[1] != self.source_category:
+            raise ValueError("source name category must match source_category")
+        if not _datetime_is_aware(self.fetched_at):
+            raise ValueError("fetched_at must be timezone-aware")
+        return self
 
 
 def _is_missing(value: Any) -> bool:
@@ -193,6 +231,14 @@ def _source_is_valid(
     block: str,
     snapshot: ResearchSnapshot,
 ) -> bool:
+    name_parts = source.name.split(":")
+    if (
+        len(name_parts) != 3
+        or any(not part.strip() for part in name_parts)
+        or name_parts[0] != block
+        or name_parts[1] not in SOURCE_PRIORITY
+    ):
+        return False
     source_date = _parse_iso_date(source.as_of)
     captured_at = snapshot.captured_at
     if source_date is None or source_date > captured_at.date():
@@ -337,7 +383,7 @@ def evaluate_quality(snapshot: ResearchSnapshot) -> QualityGate:
             missing_items.append(f"source_{block}")
 
     blocked_horizons: list[str] = []
-    score = 100 - 25 * len(missing_items) - 20 * len(conflicts)
+    score = 100 - 25 * len(missing_items) - 20 * len(conflicts) - 15 * len(stale_items)
     passed = not missing_items and not stale_items and not conflicts
     if not passed:
         blocked_horizons = ["short", "medium", "long"]
@@ -417,22 +463,21 @@ class ProjectDataProvider:
             SourcedFact(
                 value=identity,
                 source_category="structured_market_data",
-                source_name="identity:local_sqlite_stock_list",
+                source_name="identity:structured_market_data:local_sqlite_stock_list",
                 as_of=identity_as_of,
                 fetched_at=fetched_at,
             )
         ]
 
     def load_kline_candidates(self, code: str) -> list[SourcedFact]:
-        kline = self.load_kline(code)
-        fetched_at = datetime.now().astimezone()
+        result = data_fetcher.get_kline_with_source(self._normalise_code(code), days=500)
         return [
             SourcedFact(
-                value=kline,
-                source_category="structured_market_data",
-                source_name="kline:project_data_fetcher",
-                as_of=str(kline[-1].get("date") or "") if kline else "",
-                fetched_at=fetched_at,
+                value=result["data"],
+                source_category=result["source_category"],
+                source_name=f"kline:{result['source_category']}:{result['source_id']}",
+                as_of=result["as_of"],
+                fetched_at=result["fetched_at"],
             )
         ]
 
@@ -443,7 +488,7 @@ class ProjectDataProvider:
             SourcedFact(
                 value=fundamentals,
                 source_category="structured_market_data",
-                source_name="fundamentals:akshare_ths_financial_indicators",
+                source_name="fundamentals:structured_market_data:akshare_stock_financial_analysis_indicator_em",
                 as_of=str(fundamentals.get("as_of") or ""),
                 fetched_at=fetched_at,
             )
@@ -456,7 +501,7 @@ class ProjectDataProvider:
             SourcedFact(
                 value=portfolio_data,
                 source_category="structured_market_data",
-                source_name="portfolio:local_state",
+                source_name="portfolio:structured_market_data:local_state",
                 as_of=fetched_at.date().isoformat(),
                 fetched_at=fetched_at,
             )
@@ -487,32 +532,31 @@ class ProjectDataProvider:
         fundamentals = fundamentals_fact.value
         portfolio_data = portfolio_fact.value
         captured_at = datetime.now().astimezone()
-        captured_date = captured_at.date().isoformat()
         latest_kline = kline[-1] if kline else {}
         price_as_of = str(latest_kline.get("date") or "")
         sources = [
             SourceStamp(
                 name=identity_fact.source_name,
                 as_of=identity_fact.as_of,
-                fetched_at=identity_fact.fetched_at or captured_at,
+                fetched_at=identity_fact.fetched_at,
                 url=identity_fact.url,
             ),
             SourceStamp(
                 name=kline_fact.source_name,
                 as_of=kline_fact.as_of,
-                fetched_at=kline_fact.fetched_at or captured_at,
+                fetched_at=kline_fact.fetched_at,
                 url=kline_fact.url,
             ),
             SourceStamp(
                 name=fundamentals_fact.source_name,
                 as_of=fundamentals_fact.as_of,
-                fetched_at=fundamentals_fact.fetched_at or captured_at,
+                fetched_at=fundamentals_fact.fetched_at,
                 url=fundamentals_fact.url,
             ),
             SourceStamp(
                 name=portfolio_fact.source_name,
-                as_of=portfolio_fact.as_of or captured_date,
-                fetched_at=portfolio_fact.fetched_at or captured_at,
+                as_of=portfolio_fact.as_of,
+                fetched_at=portfolio_fact.fetched_at,
                 url=portfolio_fact.url,
             ),
         ]
