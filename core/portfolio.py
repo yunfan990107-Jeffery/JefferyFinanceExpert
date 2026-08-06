@@ -59,3 +59,60 @@ def get_portfolio():
         dev.append(dict(category=cat,target_pct=tgt,actual_pct=ap,diff=round(ap-tgt,1)))
     c.close()
     return dict(positions=pos,targets=dev,summary=dict(total_value=round(tv,2),total_cost=round(tc,2),total_pnl=round(tv-tc,2),total_pnl_pct=round((tv-tc)/tc*100,2) if tc else 0))
+
+
+def attribution(position: dict, linked_judgment: dict | None) -> dict:
+    """Separate judgment quality from execution quality for one position."""
+    pnl_pct = float(position.get("pnl_pct") or 0)
+    if not linked_judgment:
+        return {
+            "judgment_correct": None,
+            "judgment_score": None,
+            "execution_quality": "无关联",
+            "pnl_pct": pnl_pct,
+            "note": "该持仓未关联投资判断，暂时无法完成判断归因。",
+        }
+
+    actual_result = str(linked_judgment.get("actual_result") or "").strip()
+    judgment_correct = actual_result in {"正确", "部分"}
+    confidence = min(100.0, max(0.0, float(linked_judgment.get("confidence") or 0))) / 100
+    actual = 1.0 if judgment_correct else 0.0
+    judgment_score = round((1 - (confidence - actual) ** 2) * 100, 2)
+
+    if judgment_correct:
+        execution_quality = "好" if pnl_pct >= 0 else "执行问题"
+    else:
+        execution_quality = "幸运" if pnl_pct > 0 else "一致"
+
+    return {
+        "judgment_correct": judgment_correct,
+        "judgment_score": judgment_score,
+        "execution_quality": execution_quality,
+        "pnl_pct": pnl_pct,
+        "note": f"判断{actual_result or '结果未知'}，持仓收益率 {pnl_pct:.2f}%。",
+    }
+
+
+def portfolio_attribution(positions: list[dict], judgments: dict[str, dict]) -> dict:
+    """Aggregate judgment and execution attribution for a portfolio."""
+    details = []
+    execution_summary: dict[str, int] = {}
+    scores = []
+
+    for position in positions:
+        judgment_id = position.get("linked_judgment_id")
+        result = attribution(position, judgments.get(judgment_id) if judgment_id else None)
+        details.append(result)
+        quality = result["execution_quality"]
+        execution_summary[quality] = execution_summary.get(quality, 0) + 1
+        if result["judgment_score"] is not None:
+            scores.append(result["judgment_score"])
+
+    return {
+        "total_positions": len(positions),
+        "with_link": len(scores),
+        "without_link": len(positions) - len(scores),
+        "avg_judgment_score": round(sum(scores) / len(scores), 2) if scores else None,
+        "execution_summary": execution_summary,
+        "details": details,
+    }
