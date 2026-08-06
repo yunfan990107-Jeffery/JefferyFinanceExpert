@@ -10,13 +10,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from fastapi import FastAPI, Query
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 
 from core import data_fetcher, intel, calibration, portfolio
 from core.feishu_client import FeishuClient
 from core.config import config
 from core.stock_research import research_stock
+from core.research_zg import build_zg_bundle, run_screeners
 
 app = FastAPI(title="PrivateFinanceExpert API", version="0.1.0")
 
@@ -410,30 +411,44 @@ def zg_screen(body: dict):
 @app.get("/api/zg/{code}")
 def zg_analysis(code: str):
     """个股 Z 哥战法分析。"""
-    from core.zg_indicators import dual_line_status, calc_kdj, calc_macd, calc_brick, brick_signal, calc_deep_v, deep_v_signal, trend_status
-    import sqlite3, pandas as pd
-    from pathlib import Path
+    screener_results = run_screeners(code)
+    try:
+        frame = _load_zg_frame(code)
+        if len(frame) < 60:
+            return {"data": {"error": "数据不足"}}
+        bundle = build_zg_bundle(
+            code,
+            frame,
+            screener_results=screener_results,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"data": bundle}
+
+
+def _load_zg_frame(code: str):
+    """Load one K-line frame, retaining an absent legacy amount column as absent."""
+    import sqlite3
+
+    import pandas as pd
+
     db = Path(__file__).resolve().parent.parent / "data" / "market_data.sqlite"
     conn = sqlite3.connect(str(db))
-    rows = conn.execute("SELECT date, open, high, low, close, volume FROM daily_k WHERE code=? ORDER BY date", (code,)).fetchall()
-    conn.close()
-    if len(rows) < 60:
-        return {"data": {"error": "数据不足"}}
-    df = pd.DataFrame(rows, columns=["date", "open", "high", "low", "close", "volume"])
-    c, h, l = df["close"], df["high"], df["low"]
-    dual = dual_line_status(c)
-    kdj = calc_kdj(h, l, c)
-    macd = calc_macd(c)
-    yl = float(dual["yl"])
-    brick = brick_signal(h, l, c, yl)
-    dv = deep_v_signal(h, l, c)
-    trend = trend_status(c)
-    return {"data": {
-        "code": code, "dual_line": dual,
-        "kdj": {"k": round(float(kdj["K"].iloc[-1]), 2), "d": round(float(kdj["D"].iloc[-1]), 2), "j": round(float(kdj["J"].iloc[-1]), 2)},
-        "macd": {"dif": round(float(macd["DIF"].iloc[-1]), 2), "dea": round(float(macd["DEA"].iloc[-1]), 2), "bar": round(float(macd["MACD"].iloc[-1]), 2)},
-        "brick": brick, "deep_v": dv, "trend": trend["trend"], "trend_label": trend["trend_label"],
-	    }}
+    try:
+        table_columns = {
+            row[1] for row in conn.execute("PRAGMA table_info(daily_k)").fetchall()
+        }
+        columns = ["date", "open", "high", "low", "close", "volume"]
+        if "amount" in table_columns:
+            columns.append("amount")
+        rows = conn.execute(
+            f"SELECT {', '.join(columns)} FROM daily_k "
+            "WHERE code=? ORDER BY date",
+            (code,),
+        ).fetchall()
+    finally:
+        conn.close()
+    return pd.DataFrame(rows, columns=columns)
 
 
 from core.portfolio import init_tables as _init_pt, get_portfolio as _get_pt

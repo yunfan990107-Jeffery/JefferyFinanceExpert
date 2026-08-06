@@ -31,15 +31,22 @@ def _load_klines(code: str, days: int = 300) -> Optional[pd.DataFrame]:
     """从 daily_k 加载日K线"""
     conn = sqlite3.connect(str(DB))
     try:
+        table_columns = {
+            row[1] for row in conn.execute("PRAGMA table_info(daily_k)").fetchall()
+        }
+        columns = ["date", "open", "high", "low", "close", "volume"]
+        if "amount" in table_columns:
+            columns.append("amount")
         rows = conn.execute(
-            "SELECT date, open, high, low, close, volume, amount "
-            "FROM daily_k WHERE code=? ORDER BY date", (code,)
+            f"SELECT {', '.join(columns)} FROM daily_k "
+            "WHERE code=? ORDER BY date",
+            (code,),
         ).fetchall()
     finally:
         conn.close()
     if len(rows) < 60:
         return None
-    return pd.DataFrame(rows, columns=["date", "open", "high", "low", "close", "volume", "amount"])
+    return pd.DataFrame(rows, columns=columns)
 
 
 # ═══════════════════════════════════════════════════════════════════
