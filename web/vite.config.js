@@ -1,7 +1,9 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
-export default defineConfig({
+export default defineConfig(({ mode }) => {
+  if (mode === 'test') process.env.NODE_ENV = 'test';
+  return ({
   plugins: [react()],
   test: {
     environment: 'jsdom',
@@ -16,4 +18,5 @@ export default defineConfig({
   build: {
     outDir: 'dist'
   }
+  });
 });

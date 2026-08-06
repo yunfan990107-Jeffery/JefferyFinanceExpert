@@ -1,158 +1,266 @@
-import React, { useState, useCallback, useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import KlineChart from '../components/KlineChart';
-import { apiFetch } from '../api';
+import AiResearchReport from '../components/research/AiResearchReport';
+import BrickChart from '../components/research/BrickChart';
+import '../components/research/research.css';
+import { apiFetch, apiRequest } from '../api';
+
+const PERIOD_DAYS = { 日线: 500, 周线: 104, 月线: 48 };
+const STAGE_LABELS = {
+  snapshot: '整理行情、财务与外部事实',
+  quality_gate: '执行严格数据质量门槛',
+  z_ge: '计算 Z 哥指标',
+  analyzers: '并行研判技术面、基本面、行业与新闻',
+  decision: '生成多周期综合决策',
+  persist: '保存研报与有效期',
+  complete: '分析完成',
+};
 
 export default function Research() {
   const [query, setQuery] = useState('');
   const [suggestions, setSuggestions] = useState([]);
-  const [klineData, setKlineData] = useState(null);
+  const [selectedCode, setSelectedCode] = useState('');
+  const [klineData, setKlineData] = useState([]);
   const [stockInfo, setStockInfo] = useState(null);
+  const [zgData, setZgData] = useState(null);
+  const [report, setReport] = useState(null);
+  const [job, setJob] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [aiLoading, setAiLoading] = useState(false);
   const [error, setError] = useState('');
   const [kPeriod, setKPeriod] = useState('日线');
   const [subIndicator, setSubIndicator] = useState('macd');
+  const [showZgLines, setShowZgLines] = useState(true);
+  const [showBrick, setShowBrick] = useState(true);
   const searchRef = useRef(null);
+  const pollTokenRef = useRef(0);
+  const timerRef = useRef(null);
 
-  // Period mapping
-  const periodDays = { '日线': 500, '周线': 104, '月线': 48 };
+  const cancelPolling = useCallback(() => {
+    pollTokenRef.current += 1;
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = null;
+  }, []);
 
-  // Close suggestions on outside click
+  useEffect(() => () => cancelPolling(), [cancelPolling]);
+
   useEffect(() => {
-    const handler = (e) => {
-      if (searchRef.current && !searchRef.current.contains(e.target)) setSuggestions([]);
+    const handler = event => {
+      if (searchRef.current && !searchRef.current.contains(event.target)) setSuggestions([]);
     };
     document.addEventListener('mousedown', handler);
     return () => document.removeEventListener('mousedown', handler);
   }, []);
 
-  // Search suggestions debounced
-  const searchStocks = useCallback(async (q) => {
-    if (q.length < 1) { setSuggestions([]); return; }
-    const res = await apiFetch('/api/stock/search?q=' + encodeURIComponent(q));
-    if (res?.length) setSuggestions(res.slice(0, 8));
-    else setSuggestions([]);
+  const searchStocks = useCallback(async value => {
+    if (!value.trim()) {
+      setSuggestions([]);
+      return;
+    }
+    const result = await apiFetch(`/api/stock/search?q=${encodeURIComponent(value)}`);
+    setSuggestions(result?.slice(0, 8) || []);
   }, []);
 
-  // Main research action
-  const doResearch = useCallback(async () => {
-    if (!query.trim()) return;
+  const resolveCode = useCallback(async value => {
+    const clean = value.trim().replace(/^(sh|sz|bj)/i, '');
+    if (/^\d{6}$/.test(clean)) return clean;
+    const result = await apiFetch(`/api/stock/search?q=${encodeURIComponent(value.trim())}`);
+    return result?.[0]?.code?.replace(/^(sh|sz|bj)/i, '') || '';
+  }, []);
+
+  const loadStock = useCallback(async code => {
     setLoading(true);
     setError('');
-    setStockInfo(null);
-    setKlineData(null);
-
-    let code = query.trim();
-    if (!/^\d/.test(code)) {
-      const res = await apiFetch('/api/stock/search?q=' + encodeURIComponent(code));
-      if (res?.length) code = res[0].code.replace(/^(sh|sz|bj)/, '');
-      else { setError('未找到该股票'); setLoading(false); return; }
+    cancelPolling();
+    setJob(null);
+    try {
+      const [prices, fundamentals, zg, currentReport] = await Promise.all([
+        apiFetch(`/api/stock/kline/${code}?days=${PERIOD_DAYS[kPeriod]}`),
+        apiFetch(`/api/stock/fundamentals/${code}`),
+        apiFetch(`/api/zg/${code}`),
+        apiRequest(`/api/research/ai/${code}/current`).catch(() => null),
+      ]);
+      if (!prices?.length) throw new Error('暂无可用 K 线数据');
+      setSelectedCode(code);
+      setKlineData(prices);
+      setStockInfo(fundamentals || null);
+      setZgData(zg?.error ? null : zg);
+      setReport(currentReport);
+      setSuggestions([]);
+    } catch (requestError) {
+      setError(requestError.message || '股票数据加载失败');
+    } finally {
+      setLoading(false);
     }
+  }, [cancelPolling, kPeriod]);
 
-    const days = periodDays[kPeriod];
-    const [kData, fData] = await Promise.all([
-      apiFetch(`/api/stock/kline/${code}?days=${days}`),
-      apiFetch('/api/stock/fundamentals/' + code),
-    ]);
+  const doResearch = useCallback(async () => {
+    if (!query.trim()) return;
+    const code = await resolveCode(query);
+    if (!code) {
+      setError('未找到该股票');
+      return;
+    }
+    setQuery(code);
+    await loadStock(code);
+  }, [loadStock, query, resolveCode]);
 
-    if (kData?.length) setKlineData({ code, data: kData });
-    if (fData) setStockInfo(fData);
-    setSuggestions([]);
-    setLoading(false);
-  }, [query, kPeriod]);
-
-  // Re-fetch when period changes
   useEffect(() => {
-    if (klineData?.code) doResearch();
+    if (selectedCode) loadStock(selectedCode);
+    // selectedCode deliberately omitted: this effect only reacts to period changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [kPeriod]);
 
-  // Filtered kline for display
-  const filteredKline = klineData ? klineData.data.slice(-periodDays[kPeriod]) : null;
+  const waitOneSecond = () => new Promise(resolve => {
+    timerRef.current = setTimeout(resolve, 1000);
+  });
+
+  const runAiResearch = useCallback(async () => {
+    if (!selectedCode) return;
+    cancelPolling();
+    const token = pollTokenRef.current;
+    setAiLoading(true);
+    setError('');
+    setReport(null);
+    try {
+      const started = await apiRequest(`/api/research/ai/${selectedCode}/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ risk_profile: 'balanced' }),
+      });
+      setJob({ ...started, stage: 'snapshot', progress: 0 });
+      for (let attempt = 0; attempt < 180; attempt += 1) {
+        await waitOneSecond();
+        if (pollTokenRef.current !== token) return;
+        const latest = await apiRequest(`/api/research/ai/jobs/${started.job_id}`);
+        setJob(latest);
+        if (latest.status === 'complete') {
+          const current = await apiRequest(`/api/research/ai/${selectedCode}/current`);
+          setReport(current);
+          return;
+        }
+        if (latest.status === 'blocked' || latest.status === 'failed') {
+          throw new Error(latest.error || '本次分析未通过严格质量门槛');
+        }
+      }
+      throw new Error('AI 分析超时，请稍后重试');
+    } catch (requestError) {
+      if (pollTokenRef.current === token) setError(requestError.message || 'AI 分析失败');
+    } finally {
+      if (pollTokenRef.current === token) setAiLoading(false);
+    }
+  }, [cancelPolling, selectedCode]);
+
+  const lastBar = klineData[klineData.length - 1];
 
   return (
-    <div style={{ display: 'flex', gap: 16, height: 'calc(100vh - 100px)' }}>
-      {/* Left sidebar */}
-      <div style={{ width: 300, flexShrink: 0, display: 'flex', flexDirection: 'column', gap: 10 }}>
-        <div className="card" ref={searchRef}>
-          <input className="form-input" placeholder="输入代码 如 600519" value={query}
-            onChange={e => { setQuery(e.target.value); searchStocks(e.target.value); }}
-            onKeyDown={e => e.key === 'Enter' && doResearch()}
-            style={{ maxWidth: '100%' }} />
-          {suggestions.length > 0 && (
-            <div style={{ position: 'absolute', background: 'var(--surface-solid)', border: '1px solid var(--border-strong)', borderRadius: 4, marginTop: 2, zIndex: 50, width: 268 }}>
-              {suggestions.map(s => (
-                <div key={s.code} onClick={() => { setQuery(s.code.replace(/^(sh|sz|bj)/, '')); setSuggestions([]); }}
-                  style={{ padding: '6px 10px', cursor: 'pointer', fontSize: 11, borderBottom: '1px solid var(--border)' }}>
-                  <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--amber)', marginRight: 8 }}>{s.code}</span>
-                  <span>{s.name}</span>
-                </div>
-              ))}
-            </div>
-          )}
-          <button className="btn" onClick={doResearch} disabled={loading}
-            style={{ width: '100%', marginTop: 8 }}>{loading ? '搜索中…' : '搜索'}</button>
-          {error && <div style={{ color: 'var(--down)', fontSize: 11, marginTop: 4 }}>{error}</div>}
-        </div>
-
-        {/* Stock info */}
-        {stockInfo && (
-          <div className="card">
-            <div className="card-title">
-              <span style={{ fontSize: 16, fontWeight: 700, color: 'var(--primary)' }}>{stockInfo.name || klineData?.code}</span>
-            </div>
-            {stockInfo.close && (
-              <div style={{ fontSize: 20, fontFamily: 'var(--font-mono)', fontWeight: 700, color: stockInfo.change_pct >= 0 ? 'var(--up)' : 'var(--down)' }}>
-                ¥{stockInfo.close?.toFixed(2)}
+    <div className="research-page">
+      <div className="card research-toolbar" ref={searchRef}>
+        <label htmlFor="stock-research-query">
+          股票代码或名称
+          <div className="research-search">
+            <input
+              id="stock-research-query"
+              className="form-input"
+              value={query}
+              placeholder="例如 600519 或 贵州茅台"
+              onChange={event => {
+                setQuery(event.target.value);
+                searchStocks(event.target.value);
+              }}
+              onKeyDown={event => event.key === 'Enter' && doResearch()}
+            />
+            {suggestions.length > 0 && (
+              <div className="research-suggestions">
+                {suggestions.map(item => (
+                  <button
+                    key={item.code}
+                    type="button"
+                    onClick={() => {
+                      const code = item.code.replace(/^(sh|sz|bj)/i, '');
+                      setQuery(code);
+                      loadStock(code);
+                    }}
+                  >
+                    <span>{item.name}</span><code>{item.code}</code>
+                  </button>
+                ))}
               </div>
             )}
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '4px 12px', marginTop: 8, fontSize: 11 }}>
-              {stockInfo.pe != null && <div><span style={{ color: 'var(--muted)' }}>PE：</span>{stockInfo.pe?.toFixed(1)}</div>}
-              {stockInfo.pb != null && <div><span style={{ color: 'var(--muted)' }}>PB：</span>{stockInfo.pb?.toFixed(1)}</div>}
-              {stockInfo.market_cap != null && <div><span style={{ color: 'var(--muted)' }}>市值：</span>{(stockInfo.market_cap / 1e8).toFixed(0)}亿</div>}
-              {stockInfo.volume != null && <div><span style={{ color: 'var(--muted)' }}>量：</span>{(stockInfo.volume / 10000).toFixed(0)}万</div>}
-            </div>
           </div>
-        )}
+        </label>
+        <button className="btn" type="button" disabled={loading} onClick={doResearch}>
+          {loading ? '加载中…' : '查看个股'}
+        </button>
       </div>
 
-      {/* Main content */}
-      <div style={{ flex: 1, overflow: 'auto' }}>
-        {klineData ? (
-          <div className="card">
-            <div className="card-title" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span>{klineData.code} K线图</span>
-              <div style={{ display: 'flex', gap: 4 }}>
-                {['日线', '周线', '月线'].map(p => (
-                  <button key={p} onClick={() => setKPeriod(p)}
-                    style={{ padding: '2px 8px', borderRadius: 3, border: kPeriod === p ? '1px solid var(--primary)' : '1px solid transparent',
-                      background: kPeriod === p ? 'var(--primary-dim)' : 'transparent', color: kPeriod === p ? 'var(--primary)' : 'var(--muted)',
-                      fontSize: 10, cursor: 'pointer' }}>{p}</button>
-                ))}
-                <button onClick={() => setSubIndicator(si => si === 'macd' ? 'kdj' : 'macd')}
-                  style={{ padding: '2px 8px', borderRadius: 3, border: '1px solid var(--border)', background: 'transparent', color: 'var(--primary)', fontSize: 10, cursor: 'pointer', fontFamily: 'var(--font-mono)' }}>
-                  {subIndicator.toUpperCase()}
-                </button>
+      {error && <div className="research-error" role="alert">{error}</div>}
+
+      <div className="research-layout">
+        <section className="card research-chart-card" aria-label="K 线图部分">
+          {selectedCode && klineData.length ? (
+            <>
+              <div className="research-card-head">
+                <div>
+                  <h2>{stockInfo?.name || selectedCode} · K 线</h2>
+                  <code>{selectedCode}</code>
+                </div>
+                <div className="research-controls">
+                  {Object.keys(PERIOD_DAYS).map(period => (
+                    <button key={period} type="button" className={kPeriod === period ? 'is-active' : ''} onClick={() => setKPeriod(period)}>{period}</button>
+                  ))}
+                  <button type="button" onClick={() => setSubIndicator(value => value === 'macd' ? 'kdj' : 'macd')}>{subIndicator.toUpperCase()}</button>
+                  <button type="button" className={showZgLines ? 'is-active' : ''} onClick={() => setShowZgLines(value => !value)}>黄白线</button>
+                  <button type="button" className={showBrick ? 'is-active' : ''} onClick={() => setShowBrick(value => !value)}>砖型图</button>
+                </div>
+              </div>
+              <KlineChart
+                data={klineData}
+                height={520}
+                subIndicator={subIndicator}
+                maMode={showZgLines ? 'zg' : 'ma'}
+                zgSeries={zgData?.chart}
+                showZgLines={showZgLines}
+              />
+              {showBrick && <BrickChart data={zgData?.chart?.brick || []} />}
+              {lastBar && (
+                <div className="research-ohlc">
+                  <span>开 {lastBar.open?.toFixed(2)}</span>
+                  <span>高 {lastBar.high?.toFixed(2)}</span>
+                  <span>低 {lastBar.low?.toFixed(2)}</span>
+                  <strong>收 {lastBar.close?.toFixed(2)}</strong>
+                  <span>量 {(lastBar.volume / 10000)?.toFixed(0)} 万</span>
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="research-placeholder">选择一只股票后展示现有 K 线、权威黄白线和砖型图</div>
+          )}
+        </section>
+
+        <section className="card research-report-card" aria-label="AI 研报部分">
+          {report ? (
+            <>
+              <AiResearchReport report={report} />
+              <button className="btn" type="button" disabled={aiLoading} onClick={runAiResearch} style={{ width: '100%', marginTop: 16 }}>根据最新事件重新分析</button>
+            </>
+          ) : aiLoading || job ? (
+            <div className="research-job" aria-live="polite">
+              <h2>AI 正在进行综合研判</h2>
+              <p>{STAGE_LABELS[job?.stage] || '准备分析'}</p>
+              <progress max="100" value={job?.progress || 0} />
+              <strong>{job?.progress || 0}%</strong>
+            </div>
+          ) : (
+            <div className="research-placeholder">
+              <div>
+                <h2>AI 综合研报</h2>
+                <p>技术面、基本面、行业宏观、新闻事件与 Z 哥指标多方研判。</p>
+                <button className="btn" type="button" disabled={!selectedCode} onClick={runAiResearch} style={{ marginTop: 16 }}>开始 AI 分析</button>
               </div>
             </div>
-            <KlineChart data={klineData.data} height={360} subIndicator={subIndicator} />
-            {/* OHLC bar */}
-            {klineData.data.length > 0 && (() => {
-              const last = klineData.data[klineData.data.length - 1];
-              return (
-                <div style={{ display: 'flex', gap: 16, marginTop: 8, fontSize: 11, fontFamily: 'var(--font-mono)' }}>
-                  <span style={{ color: 'var(--muted)' }}>开 {last.open?.toFixed(2)}</span>
-                  <span style={{ color: 'var(--up)' }}>高 {last.high?.toFixed(2)}</span>
-                  <span style={{ color: 'var(--down)' }}>低 {last.low?.toFixed(2)}</span>
-                  <span style={{ color: 'var(--text)', fontWeight: 600 }}>收 {last.close?.toFixed(2)}</span>
-                  <span style={{ color: 'var(--muted)' }}>量 {(last.volume / 10000)?.toFixed(0)}万</span>
-                </div>
-              );
-            })()}
-          </div>
-        ) : (
-          <div style={{ color: 'var(--muted)', padding: 40, textAlign: 'center' }}>
-            输入代码或名称搜索股票
-          </div>
-        )}
+          )}
+        </section>
       </div>
     </div>
   );

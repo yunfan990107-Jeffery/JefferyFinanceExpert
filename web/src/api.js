@@ -9,3 +9,12 @@ export async function apiFetch(path, opts = {}) {
     return null;
   }
 }
+
+export async function apiRequest(path, options = {}) {
+  const response = await fetch(path, options);
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(payload.error || payload.detail || response.statusText || '请求失败');
+  }
+  return payload.data ?? payload;
+}
