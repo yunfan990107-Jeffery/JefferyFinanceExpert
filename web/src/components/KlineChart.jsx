@@ -5,7 +5,14 @@ import { calcMACD, calcKDJ } from '../indicators';
 const MA_COLORS = { 5: '#9CA3AF', 10: '#F59E0B', 20: '#3B82F6', 60: '#8B5CF6' };
 const MA_PERIODS = [5, 10, 20, 60];
 
-export default function KlineChart({ data, height = 700, subIndicator = 'macd', maMode = 'ma' }) {
+export default function KlineChart({
+  data,
+  height = 700,
+  subIndicator = 'macd',
+  maMode = 'ma',
+  zgSeries = null,
+  showZgLines = false,
+}) {
   const containerRef = useRef(null);
 
   useEffect(() => {
@@ -37,7 +44,8 @@ export default function KlineChart({ data, height = 700, subIndicator = 'macd', 
       priceLineVisible: false,
     }).setData(cd);
 
-    // MA lines or ZG dual-line
+    // Moving averages remain available to legacy callers. Z Ge lines are only
+    // drawn from the backend's canonical series; never approximate them here.
     if (maMode === 'ma') {
       MA_PERIODS.forEach(p => {
         const maVals = [];
@@ -52,21 +60,13 @@ export default function KlineChart({ data, height = 700, subIndicator = 'macd', 
           s.setData(maVals);
         }
       });
-    } else {
-      // ZG 黄白线: 白线=MA10, 黄线=MA30
-      [{ p: 10, color: '#E5E7EB', label: '白' }, { p: 30, color: '#FCD34D', label: '黄' }].forEach(cfg => {
-        const vals = [];
-        for (let i = cfg.p - 1; i < data.length; i++) {
-          let sum = 0;
-          for (let j = i - cfg.p + 1; j <= i; j++) sum += data[j].close;
-          vals.push({ time: data[i].date, value: sum / cfg.p });
-        }
-        if (vals.length) {
-          const s = mainChart.addLineSeries({ color: cfg.color, lineWidth: 1.5, lastValueVisible: false, priceLineVisible: false });
-          s.applyOptions({ lineStyle: 0, priceLineVisible: false });
-          s.setData(vals);
-        }
-      });
+    }
+    if (showZgLines && zgSeries) {
+      const usable = points => (points || []).filter(point => Number.isFinite(Number(point.value)));
+      const white = mainChart.addLineSeries({ color: '#CBD5E1', lineWidth: 2, lastValueVisible: false, priceLineVisible: false });
+      white.setData(usable(zgSeries.white_line));
+      const yellow = mainChart.addLineSeries({ color: '#F59E0B', lineWidth: 2, lastValueVisible: false, priceLineVisible: false });
+      yellow.setData(usable(zgSeries.yellow_line));
     }
 
     // Volume sub-chart
@@ -124,18 +124,18 @@ export default function KlineChart({ data, height = 700, subIndicator = 'macd', 
     mainChart.timeScale().fitContent();
 
     return () => { containerRef.current && (containerRef.current.innerHTML = ''); };
-  }, [data, height, subIndicator, maMode]);
+  }, [data, height, subIndicator, maMode, zgSeries, showZgLines]);
 
   return (
     <div>
       <div ref={containerRef} />
       <div style={{ display: 'flex', gap: 16, marginTop: 6, fontSize: 11, fontFamily: 'var(--font-mono)' }}>
-        {maMode === 'ma' ? MA_PERIODS.map(p => (
+        {maMode === 'ma' && !showZgLines ? MA_PERIODS.map(p => (
           <span key={p} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
             <span style={{ width: 16, height: 2, background: MA_COLORS[p], display: 'inline-block' }} />
             <span style={{ color: 'var(--muted)' }}>MA{p}</span>
           </span>
-        )) : (
+        )) : showZgLines && zgSeries ? (
           <>
             <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
               <span style={{ width: 16, height: 2, background: '#E5E7EB', display: 'inline-block' }} />
@@ -146,7 +146,7 @@ export default function KlineChart({ data, height = 700, subIndicator = 'macd', 
               <span style={{ color: 'var(--muted)' }}>黄线</span>
             </span>
           </>
-        )}
+        ) : null}
         <span style={{ display: 'flex', alignItems: 'center', gap: 4, marginLeft: 8 }}>
           <span style={{ width: 10, height: 10, background: '#EF4444', display: 'inline-block', borderRadius: 1 }} />
           <span style={{ color: 'var(--muted)' }}>涨</span>
