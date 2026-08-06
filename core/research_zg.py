@@ -41,23 +41,35 @@ SCREENER_HORIZONS = {
 }
 
 
-def run_screeners(code: str) -> dict[str, dict[str, Any]]:
+def run_screeners(
+    code: str,
+    df: pd.DataFrame | None = None,
+) -> dict[str, dict[str, Any]]:
     """Run every registered screener without allowing one failure to escape."""
     results: dict[str, dict[str, Any]] = {}
     for name, screener in SCREENERS.items():
         try:
-            result = screener(code)
-            if not isinstance(result, Mapping):
-                raise TypeError("screener result must be a mapping")
+            result = screener(code, df)
+            if not isinstance(result, dict):
+                raise TypeError("screener result must be a dict")
+            missing = {"hit", "score", "details"}.difference(result)
+            if missing:
+                raise ValueError(
+                    f"screener result missing fields: {', '.join(sorted(missing))}"
+                )
             normalized = _json_safe(dict(result))
-            hit = normalized.get("hit", False)
+            hit = normalized["hit"]
             if not isinstance(hit, bool):
                 raise TypeError("screener hit must be boolean")
-            score = normalized.get("score", 0)
+            score = normalized["score"]
             if isinstance(score, bool) or not isinstance(score, Real):
                 raise TypeError("screener score must be numeric")
             if not math.isfinite(float(score)):
                 raise ValueError("screener score must be finite")
+            details = normalized["details"]
+            if not isinstance(details, str) or not details.strip():
+                raise TypeError("screener details must be a non-blank string")
+            normalized["details"] = details.strip()
             results[name] = normalized
         except Exception as exc:  # each strategy is an independent failure boundary
             logger.exception("Z Ge screener %s failed for %s", name, code)
@@ -121,12 +133,12 @@ def build_zg_bundle(
         ),
         _signal(
             name="oamv",
-            hit=bool(oamv.get("allow", False)),
+            hit=oamv.get("status") == "HEALTHY",
             strength=_require_finite_float(oamv.get("cap", 0.0), "OAMV strength"),
             horizon="short",
             values=oamv,
-            trigger_rule="0AMV允许买入且未处于危险状态",
-            invalidation_condition="0AMV进入DANGER或不再允许买入",
+            trigger_rule="0AMV状态为HEALTHY",
+            invalidation_condition="0AMV状态不再为HEALTHY",
             as_of=as_of,
         ),
         _signal(

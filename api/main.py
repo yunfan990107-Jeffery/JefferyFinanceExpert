@@ -411,11 +411,11 @@ def zg_screen(body: dict):
 @app.get("/api/zg/{code}")
 def zg_analysis(code: str):
     """个股 Z 哥战法分析。"""
-    screener_results = run_screeners(code)
     try:
         frame = _load_zg_frame(code)
         if len(frame) < 60:
             return {"data": {"error": "数据不足"}}
+        screener_results = run_screeners(code, frame)
         bundle = build_zg_bundle(
             code,
             frame,

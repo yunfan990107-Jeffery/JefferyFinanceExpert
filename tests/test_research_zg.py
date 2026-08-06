@@ -1,5 +1,6 @@
 import importlib
 import json
+from collections import UserDict
 
 import numpy as np
 import pandas as pd
@@ -104,17 +105,20 @@ def test_screener_horizons_match_strategy_timeframes():
 
 def test_run_screeners_isolates_each_failure(monkeypatch, caplog):
     module = _module()
+    frame = pd.DataFrame({"sentinel": [1]})
 
-    def succeeds(code):
+    def succeeds(code, received_frame):
         assert code == "600000"
+        assert received_frame is frame
         return {"hit": True, "score": 3, "details": "3/3"}
 
-    def fails(code):
+    def fails(code, received_frame):
+        assert received_frame is frame
         raise RuntimeError(f"boom for {code}")
 
     monkeypatch.setattr(module, "SCREENERS", {"B1": succeeds, "B2": fails})
 
-    result = module.run_screeners("600000")
+    result = module.run_screeners("600000", frame)
 
     assert result["B1"] == {"hit": True, "score": 3, "details": "3/3"}
     assert result["B2"] == {
@@ -129,24 +133,62 @@ def test_run_screeners_isolates_each_failure(monkeypatch, caplog):
 @pytest.mark.parametrize(
     "bad_result",
     [
+        pytest.param({}, id="empty"),
+        pytest.param({"score": 3, "details": "3/3"}, id="missing-hit"),
+        pytest.param({"hit": True, "details": "3/3"}, id="missing-score"),
+        pytest.param({"hit": True, "score": 3}, id="missing-details"),
         pytest.param(
             {"hit": "yes", "score": 3, "details": "3/3"}, id="non-boolean-hit"
         ),
         pytest.param(
+            {"hit": True, "score": float("nan"), "details": "3/3"},
+            id="non-finite-score",
+        ),
+        pytest.param(
+            {"hit": True, "score": 3, "details": 3}, id="non-string-details"
+        ),
+        pytest.param(
+            {"hit": True, "score": 3, "details": "   "}, id="blank-details"
+        ),
+        pytest.param(
             {"hit": True, "score": 3, "details": object()}, id="non-json-details"
+        ),
+        pytest.param(
+            UserDict({"hit": True, "score": 3, "details": "3/3"}),
+            id="mapping-not-dict",
         ),
     ],
 )
 def test_run_screeners_isolates_malformed_result(monkeypatch, bad_result):
     module = _module()
-    monkeypatch.setattr(module, "SCREENERS", {"B1": lambda _code: bad_result})
+    frame = pd.DataFrame({"sentinel": [1]})
+    monkeypatch.setattr(
+        module, "SCREENERS", {"B1": lambda _code, _frame: bad_result}
+    )
 
-    result = module.run_screeners("600000")
+    result = module.run_screeners("600000", frame)
 
     assert result["B1"]["hit"] is False
     assert result["B1"]["score"] == 0
     assert result["B1"]["details"] == "计算失败"
     assert result["B1"]["error"]
+
+
+def test_run_screeners_passes_one_preloaded_frame_to_every_screener(monkeypatch):
+    module = _module()
+    frame = pd.DataFrame({"sentinel": [1]})
+    received = []
+
+    def screener(code, received_frame):
+        received.append((code, received_frame))
+        return {"hit": False, "score": 0, "details": "not hit"}
+
+    monkeypatch.setattr(module, "SCREENERS", {"B1": screener, "B2": screener})
+
+    result = module.run_screeners("600000", frame)
+
+    assert set(result) == {"B1", "B2"}
+    assert received == [("600000", frame), ("600000", frame)]
 
 
 @pytest.mark.parametrize(
@@ -203,6 +245,33 @@ def test_invalid_optional_amount_only_disables_oamv(sample_frame, value):
         "reason": "amount_invalid",
     }
     assert len(result["chart"]["yellow_line"]) == len(sample_frame)
+
+
+@pytest.mark.parametrize(
+    ("status", "expected_hit"),
+    [
+        ("HEALTHY", True),
+        ("CAUTION", False),
+        ("NEUTRAL", False),
+        ("UNAVAILABLE", False),
+    ],
+)
+def test_oamv_signal_only_hits_for_healthy_status(
+    sample_frame, monkeypatch, status, expected_hit
+):
+    module = _module()
+    monkeypatch.setattr(
+        module,
+        "oamv_status",
+        lambda _amount, _close: {"status": status, "allow": True, "cap": 0.6},
+    )
+
+    result = module.build_zg_bundle("600000", sample_frame)
+
+    oamv = next(signal for signal in result["signals"] if signal["name"] == "oamv")
+    assert oamv["hit"] is expected_hit
+    assert oamv["trigger_rule"] == "0AMV状态为HEALTHY"
+    assert oamv["invalidation_condition"] == "0AMV状态不再为HEALTHY"
 
 
 @pytest.mark.parametrize("column", ["open", "high", "low", "close", "volume"])
@@ -263,29 +332,29 @@ def test_bundle_preserves_legacy_snapshot_fields(sample_frame):
     } <= set(result)
 
 
-def test_zg_endpoint_runs_screeners_then_loads_once_and_builds(monkeypatch):
+def test_zg_endpoint_loads_once_then_runs_screeners_and_builds(monkeypatch):
     import core.portfolio as portfolio
 
     monkeypatch.setattr(portfolio, "init_tables", lambda: None)
     api_main = importlib.import_module("api.main")
     calls = []
     frame = pd.DataFrame({"sentinel": range(60)})
-    screener_results = {"B1": {"hit": True, "score": 5, "details": "5/6"}}
     bundle = {"code": "600000", "chart": {}, "signals": []}
-
-    def fake_run_screeners(code):
-        calls.append(("screen", code))
-        return screener_results
 
     def fake_load(code):
         calls.append(("load", code))
         return frame
 
+    def screener(code, received_frame):
+        calls.append(("screen", code, received_frame))
+        return {"hit": True, "score": 5, "details": "5/6"}
+
     def fake_build(code, loaded_frame, *, screener_results):
         calls.append(("build", code, loaded_frame, screener_results))
         return bundle
 
-    monkeypatch.setattr(api_main, "run_screeners", fake_run_screeners, raising=False)
+    research_zg = _module()
+    monkeypatch.setattr(research_zg, "SCREENERS", {"B1": screener})
     monkeypatch.setattr(api_main, "_load_zg_frame", fake_load, raising=False)
     monkeypatch.setattr(api_main, "build_zg_bundle", fake_build, raising=False)
 
@@ -293,10 +362,52 @@ def test_zg_endpoint_runs_screeners_then_loads_once_and_builds(monkeypatch):
 
     assert response == {"data": bundle}
     assert calls == [
-        ("screen", "600000"),
         ("load", "600000"),
-        ("build", "600000", frame, screener_results),
+        ("screen", "600000", frame),
+        (
+            "build",
+            "600000",
+            frame,
+            {"B1": {"hit": True, "score": 5, "details": "5/6"}},
+        ),
     ]
+
+
+def test_production_screeners_accept_shared_frame_without_loading(
+    sample_frame, monkeypatch
+):
+    from core import zg_screen
+
+    monkeypatch.setattr(
+        zg_screen,
+        "_load_klines",
+        lambda *_args, **_kwargs: pytest.fail("shared frame must avoid DB load"),
+    )
+
+    result = _module().run_screeners("600000", sample_frame)
+
+    assert set(result) == set(zg_screen.SCREENERS)
+    assert all(item["details"] != "计算失败" for item in result.values())
+
+
+@pytest.mark.parametrize(
+    "name", ["B1", "红砖", "B1宽松", "周线B1", "B2", "Tepu", "单针"]
+)
+def test_legacy_screener_call_still_loads_by_code(name, sample_frame, monkeypatch):
+    from core import zg_screen
+
+    calls = []
+
+    def fake_load(code, days=300):
+        calls.append((code, days))
+        return sample_frame.copy()
+
+    monkeypatch.setattr(zg_screen, "_load_klines", fake_load)
+
+    result = zg_screen.SCREENERS[name]("600000")
+
+    assert calls and calls[0][0] == "600000"
+    assert set(result) >= {"hit", "score", "details"}
 
 
 def test_legacy_kline_loader_does_not_require_amount(monkeypatch):

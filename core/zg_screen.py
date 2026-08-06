@@ -49,13 +49,22 @@ def _load_klines(code: str, days: int = 300) -> Optional[pd.DataFrame]:
     return pd.DataFrame(rows, columns=columns)
 
 
+def _resolve_klines(
+    code: str,
+    df: Optional[pd.DataFrame],
+    days: int = 300,
+) -> Optional[pd.DataFrame]:
+    """Use a caller-provided frame, otherwise preserve legacy DB loading."""
+    return df if df is not None else _load_klines(code, days)
+
+
 # ═══════════════════════════════════════════════════════════════════
 # 8 个策略筛选器
 # ═══════════════════════════════════════════════════════════════════
 
-def screen_B1(code: str) -> Dict:
+def screen_B1(code: str, df: Optional[pd.DataFrame] = None) -> Dict:
     """规则B1 少妇战法 — 12维模型（精简6维版，保留核心条件）"""
-    df = _load_klines(code)
+    df = _resolve_klines(code, df)
     if df is None:
         return {"hit": False, "score": 0, "details": "数据不足"}
     c, o, h, l, v = df["close"], df["open"], df["high"], df["low"], df["volume"]
@@ -87,9 +96,9 @@ def screen_B1(code: str) -> Dict:
     return {"hit": passed >= 5, "score": passed, "details": f"{passed}/6"}
 
 
-def screen_Brick(code: str) -> Dict:
+def screen_Brick(code: str, df: Optional[pd.DataFrame] = None) -> Dict:
     """形态红砖 瑜伽裤 — 砖型图绿转红 + 站上黄线"""
-    df = _load_klines(code)
+    df = _resolve_klines(code, df)
     if df is None:
         return {"hit": False, "score": 0, "details": "数据不足"}
     h, l, c = df["high"], df["low"], df["close"]
@@ -102,9 +111,9 @@ def screen_Brick(code: str) -> Dict:
     }
 
 
-def screen_B1_Loose(code: str) -> Dict:
+def screen_B1_Loose(code: str, df: Optional[pd.DataFrame] = None) -> Dict:
     """规则B1宽松版 — J<20 + 双线多头"""
-    df = _load_klines(code)
+    df = _resolve_klines(code, df)
     if df is None:
         return {"hit": False, "score": 0, "details": "数据不足"}
     c, h, l = df["close"], df["high"], df["low"]
@@ -122,12 +131,13 @@ def screen_B1_Loose(code: str) -> Dict:
     return {"hit": p >= 2, "score": p, "details": f"{p}/3"}
 
 
-def screen_WeeklyB1(code: str) -> Dict:
+def screen_WeeklyB1(code: str, df: Optional[pd.DataFrame] = None) -> Dict:
     """周线B1 — 周K线 J<13 + 价在黄线上方"""
-    df = _load_klines(code, 500)
+    df = _resolve_klines(code, df, 500)
     if df is None or len(df) < 100:
         return {"hit": False, "score": 0, "details": "数据不足"}
-    # 从日K降采样到周K
+    # 从日K降采样到周K，不修改调用方共享的日线frame。
+    df = df.copy()
     df["date"] = pd.to_datetime(df["date"])
     df.set_index("date", inplace=True)
     weekly = df.resample("W").agg({"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"}).dropna()
@@ -148,9 +158,9 @@ def screen_WeeklyB1(code: str) -> Dict:
     return {"hit": p >= 2, "score": p, "details": f"{p}/3"}
 
 
-def screen_B2(code: str) -> Dict:
+def screen_B2(code: str, df: Optional[pd.DataFrame] = None) -> Dict:
     """规则B2 — 趋势确认机 + 涨幅 + J<55"""
-    df = _load_klines(code)
+    df = _resolve_klines(code, df)
     if df is None:
         return {"hit": False, "score": 0, "details": "数据不足"}
     c, h, l, v = df["close"], df["high"], df["low"], df["volume"]
@@ -172,9 +182,9 @@ def screen_B2(code: str) -> Dict:
     return {"hit": p >= 3, "score": p, "details": f"{p}/5"}
 
 
-def screen_Tepu(code: str) -> Dict:
+def screen_Tepu(code: str, df: Optional[pd.DataFrame] = None) -> Dict:
     """规则Tepu 平台突破 — 65日平台整理 + 突破确认 + 趋势"""
-    df = _load_klines(code, 400)
+    df = _resolve_klines(code, df, 400)
     if df is None:
         return {"hit": False, "score": 0, "details": "数据不足"}
     L = len(df) - 1
@@ -201,9 +211,9 @@ def screen_Tepu(code: str) -> Dict:
     return {"hit": p >= 2, "score": p, "details": f"{p}/3"}
 
 
-def screen_PinBar(code: str) -> Dict:
+def screen_PinBar(code: str, df: Optional[pd.DataFrame] = None) -> Dict:
     """单针 探底 — 随机指标 + 下影线 > 3 * (上影线+实体)"""
-    df = _load_klines(code)
+    df = _resolve_klines(code, df)
     if df is None:
         return {"hit": False, "score": 0, "details": "数据不足"}
     c, o, h, l = df["close"], df["open"], df["high"], df["low"]
