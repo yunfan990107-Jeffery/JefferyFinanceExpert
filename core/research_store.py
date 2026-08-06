@@ -117,6 +117,16 @@ class ResearchStore:
             ).fetchone()
         return self._report_from_row(row)
 
+    def list_history(self, code: str) -> list[dict]:
+        with closing(self._connect()) as connection:
+            rows = connection.execute(
+                "SELECT report_id, version, generated_at, status, "
+                "expires_short, expires_medium, expires_long, invalidation_reason "
+                "FROM research_reports WHERE code = ? ORDER BY version DESC",
+                (code,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def set_report_status(self, report_id: str, status: str, reason: str = "") -> None:
         if status not in {"valid", "blocked", "expired", "invalidated"}:
             raise ValueError("unsupported research report status")

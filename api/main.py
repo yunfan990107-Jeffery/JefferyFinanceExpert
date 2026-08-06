@@ -11,14 +11,18 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
 
 from core import data_fetcher, intel, calibration, portfolio
 from core.feishu_client import FeishuClient
 from core.config import config
 from core.stock_research import research_stock
 from core.research_zg import build_zg_bundle, run_screeners
+from core.research_snapshot import ProjectDataProvider
+from core.research_service import ResearchService
+from core.research_store import ResearchStore
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +34,14 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+_market_db = Path(__file__).resolve().parent.parent / "data" / "market_data.sqlite"
+research_store = ResearchStore(_market_db)
+research_service = ResearchService(ProjectDataProvider(_market_db), research_store)
+
+
+class ResearchStartRequest(BaseModel):
+    risk_profile: str = "balanced"
 
 fc = FeishuClient()
 
@@ -205,9 +217,57 @@ def calibration_summary():
 # 个股研究
 # ═══════════════════════════════════════════════════════════════════
 
+
+@app.post("/api/research/ai/{code}/start", status_code=status.HTTP_202_ACCEPTED)
+async def start_ai_research(
+    code: str,
+    request: ResearchStartRequest,
+    background_tasks: BackgroundTasks,
+):
+    """Queue a strict AI research job; all business logic stays in the service."""
+    clean_code = code.strip()
+    if len(clean_code) != 6 or not clean_code.isdigit():
+        raise HTTPException(status_code=422, detail="股票代码必须为 6 位数字")
+    if request.risk_profile not in {"conservative", "balanced", "aggressive"}:
+        raise HTTPException(status_code=422, detail="不支持的风险偏好")
+    job = research_service.queue(clean_code)
+    background_tasks.add_task(
+        research_service.run,
+        clean_code,
+        request.risk_profile,
+        job_id=job.job_id,
+    )
+    return {"data": {"job_id": job.job_id, "status": job.status}}
+
+
+@app.get("/api/research/ai/jobs/{job_id}")
+def get_ai_research_job(job_id: str):
+    job = research_store.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="分析任务不存在")
+    return {
+        "data": job.model_dump(
+            mode="json",
+            include={"job_id", "status", "stage", "progress", "report_id", "error"},
+        )
+    }
+
+
+@app.get("/api/research/ai/{code}/current")
+def get_current_ai_research(code: str):
+    report = research_service.get_current_report(code)
+    if report is None:
+        raise HTTPException(status_code=404, detail="暂无有效研报")
+    return {"data": report.model_dump(mode="json")}
+
+
+@app.get("/api/research/ai/{code}/history")
+def get_ai_research_history(code: str):
+    return {"data": research_store.list_history(code)}
+
 @app.get("/api/research/{code}")
 def stock_research(code: str):
-    """触发个股深度研究。"""
+    """Deprecated legacy research endpoint; retained until the UI migration."""
     try:
         report = research_stock(code)
         return {"data": report}
