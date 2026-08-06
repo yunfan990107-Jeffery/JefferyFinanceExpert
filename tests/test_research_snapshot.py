@@ -262,6 +262,19 @@ def test_financial_debt_ratio_cannot_be_negative():
     _assert_all_horizons_blocked(gate)
 
 
+def test_missing_calculated_debt_ratio_blocks_all_horizons():
+    snapshot = make_snapshot()
+    fundamentals = dict(snapshot.fundamentals)
+    periods = [dict(period) for period in fundamentals["periods"]]
+    periods[0]["debt_ratio"] = None
+    fundamentals["periods"] = periods
+
+    gate = make_snapshot(fundamentals=fundamentals).evaluate_quality()
+
+    assert "fundamentals_periods" in gate.missing_items
+    _assert_all_horizons_blocked(gate)
+
+
 def test_financial_numeric_strings_and_semantic_negative_values_are_valid():
     snapshot = make_snapshot()
     fundamentals = dict(snapshot.fundamentals)
@@ -1029,7 +1042,10 @@ def test_build_snapshot_assembles_four_fact_blocks_with_source_stamps(tmp_path, 
     assert identity_source.fetched_at <= snapshot.captured_at
     assert identity_source.fetched_at.utcoffset() is not None
     assert sources["kline:structured_market_data:daily_k"].as_of == "2026-08-04"
-    assert sources["fundamentals:structured_market_data:akshare_stock_financial_analysis_indicator_em"].as_of == "2026-06-30"
+    assert sources[
+        "fundamentals:structured_market_data:"
+        "akshare_em_financial_analysis_and_balance_sheet"
+    ].as_of == "2026-06-30"
     assert sources["portfolio:structured_market_data:local_state"].as_of == snapshot.captured_at.date().isoformat()
 
 

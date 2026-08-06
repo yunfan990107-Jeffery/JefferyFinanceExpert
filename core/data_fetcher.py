@@ -9,6 +9,7 @@ import logging
 import sqlite3
 import warnings
 from datetime import date, datetime, timedelta
+from math import isfinite
 from numbers import Number
 from pathlib import Path
 
@@ -304,20 +305,25 @@ def get_fundamentals(code: str) -> dict:
 
 def get_financial_history(code: str, periods: int = 12) -> dict:
     """获取最近若干报告期的关键财务指标，按报告期由近到远返回。"""
-    symbol = _financial_analysis_symbol(code)
-    if symbol is None:
+    symbols = _financial_symbols(code)
+    if symbols is None:
         return {"as_of": "", "periods": []}
+    analysis_symbol, balance_symbol = symbols
     ak = _get_ak()
     if ak is None:
         return {"as_of": "", "periods": []}
 
     try:
         frame = ak.stock_financial_analysis_indicator_em(
-            symbol=symbol,
+            symbol=analysis_symbol,
             indicator="按报告期",
         )
     except Exception as exc:
-        logger.warning("AkShare financial history fetch failed for %s: %s", symbol, type(exc).__name__)
+        logger.warning(
+            "AkShare financial history fetch failed for %s: %s",
+            analysis_symbol,
+            type(exc).__name__,
+        )
         return {"as_of": "", "periods": []}
     if frame is None or frame.empty:
         return {"as_of": "", "periods": []}
@@ -330,13 +336,26 @@ def get_financial_history(code: str, periods: int = 12) -> dict:
     if not isinstance(frame.index, pd.RangeIndex):
         period_sources.append(pd.Series(frame.index, index=frame.index))
 
-    field_map = {
-        "roe": "ROEJQ",
-        "net_margin": "XSJLL",
-        "debt_ratio": "ZCFZL",
-        "revenue": "TOTALOPERATEREVE",
-        "net_profit": "PARENTNETPROFIT",
+    field_candidates = {
+        "roe": ("ROEJQ", "ROE_DILUTED"),
+        "net_margin": ("XSJLL", "NET_PROFIT_RATIO"),
+        "debt_ratio": ("ZCFZL",),
+        "revenue": ("TOTALOPERATEREVE",),
+        "net_profit": ("PARENTNETPROFIT",),
     }
+    debt_ratio_by_period: dict[str, float | None] = {}
+    use_balance_sheet = "ZCFZL" not in frame.columns
+    if use_balance_sheet:
+        try:
+            balance_frame = ak.stock_balance_sheet_by_report_em(symbol=balance_symbol)
+        except Exception as exc:
+            logger.warning(
+                "AkShare balance sheet fetch failed for %s: %s",
+                balance_symbol,
+                type(exc).__name__,
+            )
+        else:
+            debt_ratio_by_period = _balance_debt_ratios(balance_frame)
 
     rows = []
     for position, (_, row) in enumerate(frame.iterrows()):
@@ -349,12 +368,11 @@ def get_financial_history(code: str, periods: int = 12) -> dict:
             "",
         )
         item = {"period": period}
-        for target, source in field_map.items():
-            value = row.get(source)
-            if pd.isna(value):
-                value = None
-            elif hasattr(value, "item"):
-                value = value.item()
+        for target, candidates in field_candidates.items():
+            if target == "debt_ratio" and use_balance_sheet:
+                value = debt_ratio_by_period.get(period)
+            else:
+                value = _first_financial_value(row, candidates)
             item[target] = value
         rows.append(item)
 
@@ -364,7 +382,7 @@ def get_financial_history(code: str, periods: int = 12) -> dict:
     return {"as_of": rows[0]["period"] if rows else "", "periods": rows}
 
 
-def _financial_analysis_symbol(code: str) -> str | None:
+def _financial_symbols(code: str) -> tuple[str, str] | None:
     clean = code.strip().upper().replace(".", "")
     for prefix in ("SH", "SZ", "BJ"):
         if clean.startswith(prefix):
@@ -379,7 +397,48 @@ def _financial_analysis_symbol(code: str) -> str | None:
     market = "BJ" if clean.startswith("920") else {
         "6": "SH", "0": "SZ", "3": "SZ", "4": "BJ", "8": "BJ"
     }.get(clean[0])
-    return f"{clean}.{market}" if market else None
+    return (f"{clean}.{market}", f"{market}{clean}") if market else None
+
+
+def _first_financial_value(row: pd.Series, candidates: tuple[str, ...]):
+    for column in candidates:
+        if column not in row.index:
+            continue
+        value = row.get(column)
+        if value is None or pd.isna(value):
+            continue
+        return value.item() if hasattr(value, "item") else value
+    return None
+
+
+def _balance_debt_ratios(frame: pd.DataFrame | None) -> dict[str, float | None]:
+    if frame is None or frame.empty:
+        return {}
+    ratios: dict[str, float | None] = {}
+    for _, row in frame.iterrows():
+        period = _normalise_report_period(row.get("REPORT_DATE"))
+        if not period:
+            continue
+        liabilities = _finite_financial_number(row.get("TOTAL_LIABILITIES"))
+        assets = _finite_financial_number(row.get("TOTAL_ASSETS"))
+        ratio = (
+            None
+            if liabilities is None or assets in {None, 0.0}
+            else liabilities * 100 / assets
+        )
+        if period not in ratios or ratios[period] is None:
+            ratios[period] = ratio
+    return ratios
+
+
+def _finite_financial_number(value) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if isfinite(parsed) else None
 
 
 def _normalise_report_period(value) -> str:

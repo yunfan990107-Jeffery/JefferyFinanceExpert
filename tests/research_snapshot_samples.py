@@ -60,7 +60,10 @@ def make_snapshot(**overrides: Any):
             fetched_at=captured_at,
         ),
         SourceStamp(
-            name="fundamentals:structured_market_data:akshare_stock_financial_analysis_indicator_em",
+            name=(
+                "fundamentals:structured_market_data:"
+                "akshare_em_financial_analysis_and_balance_sheet"
+            ),
             as_of="2026-06-30",
             fetched_at=captured_at,
         ),

@@ -488,7 +488,10 @@ class ProjectDataProvider:
             SourcedFact(
                 value=fundamentals,
                 source_category="structured_market_data",
-                source_name="fundamentals:structured_market_data:akshare_stock_financial_analysis_indicator_em",
+                source_name=(
+                    "fundamentals:structured_market_data:"
+                    "akshare_em_financial_analysis_and_balance_sheet"
+                ),
                 as_of=str(fundamentals.get("as_of") or ""),
                 fetched_at=fetched_at,
             )

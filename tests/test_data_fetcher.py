@@ -224,9 +224,12 @@ class TestKlineCache:
         ak = data_fetcher._get_ak()
         if ak is None:
             pytest.skip("AkShare is not installed")
-        interface = getattr(ak, "stock_financial_analysis_indicator_em", None)
-        assert callable(interface)
-        assert list(inspect.signature(interface).parameters)[:2] == ["symbol", "indicator"]
+        analysis = getattr(ak, "stock_financial_analysis_indicator_em", None)
+        balance = getattr(ak, "stock_balance_sheet_by_report_em", None)
+        assert callable(analysis)
+        assert list(inspect.signature(analysis).parameters)[:2] == ["symbol", "indicator"]
+        assert callable(balance)
+        assert list(inspect.signature(balance).parameters) == ["symbol"]
 
 
 class TestInterfaceContract:
@@ -276,8 +279,10 @@ class TestInterfaceContract:
 
 class TestFinancialHistory:
     @staticmethod
-    def _install_frame(monkeypatch, frame):
+    def _install_frame(monkeypatch, frame, balance_frame=None):
         from core import data_fetcher
+
+        balance_frame = pd.DataFrame() if balance_frame is None else balance_frame
 
         class FakeAk:
             @staticmethod
@@ -285,6 +290,11 @@ class TestFinancialHistory:
                 assert symbol == "600000.SH"
                 assert indicator == "按报告期"
                 return frame
+
+            @staticmethod
+            def stock_balance_sheet_by_report_em(*, symbol):
+                assert symbol == "SH600000"
+                return balance_frame
 
         monkeypatch.setattr(data_fetcher, "_get_ak", lambda: FakeAk())
         return data_fetcher
@@ -312,6 +322,10 @@ class TestFinancialHistory:
                       "ZCFZL": 3, "TOTALOPERATEREVE": 4, "PARENTNETPROFIT": 5}]
                 )
 
+            @staticmethod
+            def stock_balance_sheet_by_report_em(*, symbol):
+                pytest.fail("balance sheet must not be fetched when ZCFZL is present")
+
         monkeypatch.setattr(data_fetcher, "_get_ak", lambda: FakeAk())
 
         result = data_fetcher.get_financial_history(code)
@@ -319,11 +333,242 @@ class TestFinancialHistory:
         assert calls == [(expected_symbol, "按报告期")]
         assert result["periods"][0]["roe"] == 1
 
-    def test_unknown_market_code_returns_empty(self, monkeypatch):
+    def test_compact_columns_fall_back_and_balance_rows_align_by_report_date(
+        self, monkeypatch
+    ):
+        analysis = pd.DataFrame(
+            [
+                {
+                    "REPORT_DATE": "2025-12-31 00:00:00",
+                    "ROE_DILUTED": 8.0,
+                    "NET_PROFIT_RATIO": 18.0,
+                    "TOTALOPERATEREVE": 80.0,
+                    "PARENTNETPROFIT": 8.0,
+                },
+                {
+                    "REPORT_DATE": "2026-03-31 00:00:00",
+                    "ROE_DILUTED": 9.0,
+                    "NET_PROFIT_RATIO": 19.0,
+                    "TOTALOPERATEREVE": 90.0,
+                    "PARENTNETPROFIT": 9.0,
+                },
+                {
+                    "REPORT_DATE": "2025-09-30 00:00:00",
+                    "ROE_DILUTED": 7.0,
+                    "NET_PROFIT_RATIO": 17.0,
+                    "TOTALOPERATEREVE": 70.0,
+                    "PARENTNETPROFIT": 7.0,
+                },
+            ]
+        )
+        balance = pd.DataFrame(
+            [
+                {
+                    "REPORT_DATE": "2025-12-31",
+                    "TOTAL_LIABILITIES": 40.0,
+                    "TOTAL_ASSETS": 100.0,
+                },
+                {
+                    "REPORT_DATE": "2026-03-31",
+                    "TOTAL_LIABILITIES": 55.0,
+                    "TOTAL_ASSETS": 100.0,
+                },
+            ]
+        ).sample(frac=1, random_state=3)
+        data_fetcher = self._install_frame(monkeypatch, analysis, balance)
+
+        result = data_fetcher.get_financial_history("600000")
+
+        assert result["periods"] == [
+            {
+                "period": "2026-03-31",
+                "roe": 9.0,
+                "net_margin": 19.0,
+                "debt_ratio": 55.0,
+                "revenue": 90.0,
+                "net_profit": 9.0,
+            },
+            {
+                "period": "2025-12-31",
+                "roe": 8.0,
+                "net_margin": 18.0,
+                "debt_ratio": 40.0,
+                "revenue": 80.0,
+                "net_profit": 8.0,
+            },
+            {
+                "period": "2025-09-30",
+                "roe": 7.0,
+                "net_margin": 17.0,
+                "debt_ratio": None,
+                "revenue": 70.0,
+                "net_profit": 7.0,
+            },
+        ]
+
+    def test_preferred_analysis_columns_win_without_balance_fetch(self, monkeypatch):
+        from core import data_fetcher
+
+        class FakeAk:
+            @staticmethod
+            def stock_financial_analysis_indicator_em(*, symbol, indicator):
+                return pd.DataFrame(
+                    [
+                        {
+                            "REPORT_DATE": "2026-03-31",
+                            "ROEJQ": 9.0,
+                            "ROE_DILUTED": 1.0,
+                            "XSJLL": 19.0,
+                            "NET_PROFIT_RATIO": 2.0,
+                            "ZCFZL": 55.0,
+                            "TOTALOPERATEREVE": 90.0,
+                            "PARENTNETPROFIT": 9.0,
+                        }
+                    ]
+                )
+
+            @staticmethod
+            def stock_balance_sheet_by_report_em(*, symbol):
+                pytest.fail("balance sheet must not be fetched when ZCFZL is present")
+
+        monkeypatch.setattr(data_fetcher, "_get_ak", lambda: FakeAk())
+
+        row = data_fetcher.get_financial_history("600000")["periods"][0]
+
+        assert row["roe"] == 9.0
+        assert row["net_margin"] == 19.0
+        assert row["debt_ratio"] == 55.0
+
+    @pytest.mark.parametrize(
+        ("code", "analysis_symbol", "balance_symbol"),
+        [
+            ("600000", "600000.SH", "SH600000"),
+            ("000001", "000001.SZ", "SZ000001"),
+            ("920118", "920118.BJ", "BJ920118"),
+        ],
+    )
+    def test_balance_sheet_uses_official_prefixed_symbol(
+        self, monkeypatch, code, analysis_symbol, balance_symbol
+    ):
+        from core import data_fetcher
+
+        calls = []
+
+        class FakeAk:
+            @staticmethod
+            def stock_financial_analysis_indicator_em(*, symbol, indicator):
+                calls.append(("analysis", symbol, indicator))
+                return pd.DataFrame(
+                    [
+                        {
+                            "REPORT_DATE": "2026-03-31",
+                            "ROE_DILUTED": 9.0,
+                            "NET_PROFIT_RATIO": 19.0,
+                            "TOTALOPERATEREVE": 90.0,
+                            "PARENTNETPROFIT": 9.0,
+                        }
+                    ]
+                )
+
+            @staticmethod
+            def stock_balance_sheet_by_report_em(*, symbol):
+                calls.append(("balance", symbol))
+                return pd.DataFrame(
+                    [
+                        {
+                            "REPORT_DATE": "2026-03-31",
+                            "TOTAL_LIABILITIES": 55.0,
+                            "TOTAL_ASSETS": 100.0,
+                        }
+                    ]
+                )
+
+        monkeypatch.setattr(data_fetcher, "_get_ak", lambda: FakeAk())
+
+        result = data_fetcher.get_financial_history(code)
+
+        assert calls == [
+            ("analysis", analysis_symbol, "按报告期"),
+            ("balance", balance_symbol),
+        ]
+        assert result["periods"][0]["debt_ratio"] == 55.0
+
+    @pytest.mark.parametrize("total_assets", [None, 0.0, float("nan"), float("inf")])
+    def test_invalid_balance_denominator_yields_missing_debt_ratio(
+        self, monkeypatch, total_assets
+    ):
+        analysis = pd.DataFrame(
+            [
+                {
+                    "REPORT_DATE": "2026-03-31",
+                    "ROE_DILUTED": 9.0,
+                    "NET_PROFIT_RATIO": 19.0,
+                    "TOTALOPERATEREVE": 90.0,
+                    "PARENTNETPROFIT": 9.0,
+                }
+            ]
+        )
+        balance = pd.DataFrame(
+            [
+                {
+                    "REPORT_DATE": "2026-03-31",
+                    "TOTAL_LIABILITIES": 55.0,
+                    "TOTAL_ASSETS": total_assets,
+                }
+            ]
+        )
+        data_fetcher = self._install_frame(monkeypatch, analysis, balance)
+
+        result = data_fetcher.get_financial_history("600000")
+
+        assert result["periods"][0]["debt_ratio"] is None
+
+    def test_balance_failure_warns_and_preserves_compact_analysis_fields(
+        self, monkeypatch, caplog
+    ):
+        from core import data_fetcher
+
+        class FakeAk:
+            @staticmethod
+            def stock_financial_analysis_indicator_em(*, symbol, indicator):
+                return pd.DataFrame(
+                    [
+                        {
+                            "REPORT_DATE": "2026-03-31",
+                            "ROE_DILUTED": 9.0,
+                            "NET_PROFIT_RATIO": 19.0,
+                            "TOTALOPERATEREVE": 90.0,
+                            "PARENTNETPROFIT": 9.0,
+                        }
+                    ]
+                )
+
+            @staticmethod
+            def stock_balance_sheet_by_report_em(*, symbol):
+                raise RuntimeError("sensitive-balance-detail")
+
+        monkeypatch.setattr(data_fetcher, "_get_ak", lambda: FakeAk())
+
+        with caplog.at_level("WARNING", logger=data_fetcher.__name__):
+            result = data_fetcher.get_financial_history("600000")
+
+        assert result["periods"][0] == {
+            "period": "2026-03-31",
+            "roe": 9.0,
+            "net_margin": 19.0,
+            "debt_ratio": None,
+            "revenue": 90.0,
+            "net_profit": 9.0,
+        }
+        assert "balance sheet fetch failed for SH600000: RuntimeError" in caplog.text
+        assert "sensitive-balance-detail" not in caplog.text
+
+    @pytest.mark.parametrize("code", ["100001", "900001"])
+    def test_unknown_market_code_returns_empty(self, monkeypatch, code):
         from core import data_fetcher
         monkeypatch.setattr(data_fetcher, "_get_ak", lambda: object())
 
-        assert data_fetcher.get_financial_history("100001") == {"as_of": "", "periods": []}
+        assert data_fetcher.get_financial_history(code) == {"as_of": "", "periods": []}
 
     def test_fetch_failure_logs_warning_without_exception_details(
         self, monkeypatch, caplog
