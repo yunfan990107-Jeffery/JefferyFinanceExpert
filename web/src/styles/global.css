@@ -142,9 +142,26 @@ body {
 
 .main-content {
   flex: 1;
+  min-width: 0;
   padding: 28px 32px;
   overflow-y: auto;
   min-height: 100vh;
+}
+
+@media (max-width: 768px) {
+  .sidebar { width: 64px; padding: 16px 10px; align-items: center; }
+  .sidebar-brand h1 { width: 34px; overflow: hidden; font-size: 0; }
+  .sidebar-brand h1::after { content: 'PFE'; font-size: 14px; }
+  .sidebar-brand span, .nav-section-label, .nav-item span, .sidebar-footer { display: none; }
+  .sidebar-nav { width: 100%; gap: 4px; }
+  .nav-item { justify-content: center; padding: 9px; }
+  .main-content { padding: 16px; }
+}
+
+@media (max-width: 480px) {
+  .sidebar { width: 52px; padding-inline: 7px; }
+  .main-content { padding: 10px; }
+  .card { padding: 14px; }
 }
 
 .page-header {

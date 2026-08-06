@@ -93,6 +93,7 @@
 @media (max-width: 768px) {
   .research-toolbar { grid-template-columns: 1fr; }
   .research-toolbar .btn { width: 100%; }
+  .research-suggestions { position: static; margin-top: 4px; }
   .trade-plan, .overview-grid, .report-details__grid { grid-template-columns: 1fr; }
   .report-meta { grid-template-columns: 1fr 1fr; }
   .advice-panel { align-items: flex-start; }

@@ -12,7 +12,7 @@ export default defineConfig(({ mode }) => {
     server: {
       port: 3000,
       proxy: {
-        '/api': 'http://localhost:8000',
+        '/api': process.env.VITE_API_PROXY || 'http://localhost:8000',
       },
     },
     build: {
