@@ -1,6 +1,7 @@
 import importlib
 import json
 from collections import UserDict
+from datetime import date, datetime, timezone
 
 import numpy as np
 import pandas as pd
@@ -125,7 +126,7 @@ def test_run_screeners_isolates_each_failure(monkeypatch, caplog):
         "hit": False,
         "score": 0,
         "details": "计算失败",
-        "error": "boom for 600000",
+        "error": "SCREENER_FAILED",
     }
     assert "B2" in caplog.text
 
@@ -448,3 +449,67 @@ def test_legacy_kline_loader_does_not_require_amount(monkeypatch):
     assert frame is not None
     assert list(frame.columns) == ["date", "open", "high", "low", "close", "volume"]
     assert len(frame) == 60
+
+
+def test_timezone_aware_dates_preserve_exchange_calendar_day(sample_frame):
+    module = _module()
+    frame = sample_frame.copy()
+    frame["date"] = frame["date"].dt.tz_localize("Asia/Shanghai")
+
+    result = module.build_zg_bundle("600000", frame)
+
+    assert result["as_of"] == frame["date"].iloc[-1].strftime("%Y-%m-%d")
+
+
+def test_screener_failures_are_sanitized(monkeypatch, sample_frame):
+    module = _module()
+
+    def broken(code, frame=None):
+        raise RuntimeError("secret database path C:/private/market.sqlite")
+
+    monkeypatch.setattr(module, "SCREENERS", {"broken": broken})
+    result = module.run_screeners("600000", sample_frame)["broken"]
+
+    assert result["error"] == "SCREENER_FAILED"
+    assert "secret" not in json.dumps(result)
+
+
+def test_json_safe_supports_common_date_values(sample_frame):
+    module = _module()
+    result = module.build_zg_bundle(
+        "600000",
+        sample_frame,
+        screener_results={
+            "dates": {
+                "hit": False,
+                "score": 0,
+                "details": "date values",
+                "date": date(2026, 8, 5),
+                "datetime": datetime(2026, 8, 5, 9, 30, tzinfo=timezone.utc),
+                "numpy_date": np.datetime64("2026-08-05"),
+            }
+        },
+    )
+    values = next(signal for signal in result["signals"] if signal["name"] == "dates")["values"]
+
+    assert values["date"] == "2026-08-05"
+    assert values["datetime"].startswith("2026-08-05T09:30:00")
+    assert values["numpy_date"] == "2026-08-05"
+
+
+def test_shared_frame_screeners_enforce_minimum_rows_and_order(sample_frame):
+    from core import zg_screen
+
+    assert zg_screen.screen_Tepu("600000", sample_frame.iloc[:1])["details"] == "数据不足"
+
+    shuffled = sample_frame.sample(frac=1, random_state=7).reset_index(drop=True)
+    expected = {
+        name: screener("600000", sample_frame)
+        for name, screener in zg_screen.SCREENERS.items()
+    }
+    actual = {
+        name: screener("600000", shuffled)
+        for name, screener in zg_screen.SCREENERS.items()
+    }
+
+    assert actual == expected

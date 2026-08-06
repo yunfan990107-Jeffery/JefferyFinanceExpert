@@ -55,7 +55,17 @@ def _resolve_klines(
     days: int = 300,
 ) -> Optional[pd.DataFrame]:
     """Use a caller-provided frame, otherwise preserve legacy DB loading."""
-    return df if df is not None else _load_klines(code, days)
+    frame = df if df is not None else _load_klines(code, days)
+    if frame is None or len(frame) < 60:
+        return None
+    if "date" not in frame.columns:
+        return None
+    try:
+        prepared = frame.copy()
+        prepared["date"] = pd.to_datetime(prepared["date"], errors="raise")
+    except (TypeError, ValueError):
+        return None
+    return prepared.sort_values("date", kind="stable").reset_index(drop=True)
 
 
 # ═══════════════════════════════════════════════════════════════════

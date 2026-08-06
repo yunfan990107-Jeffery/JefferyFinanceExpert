@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import sys
+import logging
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -18,6 +19,8 @@ from core.feishu_client import FeishuClient
 from core.config import config
 from core.stock_research import research_stock
 from core.research_zg import build_zg_bundle, run_screeners
+
+logger = logging.getLogger(__name__)
 
 app = FastAPI(title="PrivateFinanceExpert API", version="0.1.0")
 
@@ -422,7 +425,8 @@ def zg_analysis(code: str):
             screener_results=screener_results,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        logger.warning("Z Ge analysis rejected for %s: %s", code, exc)
+        raise HTTPException(status_code=422, detail="Z Ge analysis data is invalid") from exc
     return {"data": bundle}
 
 

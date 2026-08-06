@@ -77,7 +77,7 @@ def run_screeners(
                 "hit": False,
                 "score": 0,
                 "details": "计算失败",
-                "error": str(exc) or type(exc).__name__,
+                "error": "SCREENER_FAILED",
             }
     return results
 
@@ -224,9 +224,10 @@ def _validated_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, str | None]:
     if not frame["date"].map(lambda value: isinstance(value, allowed_date_types)).all():
         raise ValueError("Z Ge market data contains invalid dates")
     try:
-        frame["date"] = pd.to_datetime(
-            frame["date"], errors="raise", utc=True
-        ).dt.tz_localize(None)
+        parsed_dates = pd.to_datetime(frame["date"], errors="raise")
+        if isinstance(parsed_dates.dtype, pd.DatetimeTZDtype):
+            parsed_dates = parsed_dates.dt.tz_localize(None)
+        frame["date"] = parsed_dates
     except (TypeError, ValueError) as exc:
         raise ValueError("Z Ge market data contains invalid dates") from exc
     if frame["date"].isna().any():
@@ -351,8 +352,14 @@ def _json_safe(value: Any) -> Any:
         return int(value)
     if isinstance(value, (Real, np.floating)):
         return _finite_or_none(value, digits=10)
+    if isinstance(value, np.datetime64):
+        return pd.Timestamp(value).isoformat().split("T", 1)[0]
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, date):
+        return value.isoformat()
     if isinstance(value, pd.Timestamp):
-        return value.strftime("%Y-%m-%d")
+        return value.isoformat()
     if isinstance(value, Mapping):
         return {str(key): _json_safe(item) for key, item in value.items()}
     if isinstance(value, (Sequence, pd.Series, np.ndarray)) and not isinstance(
