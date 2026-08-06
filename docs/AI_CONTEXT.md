@@ -1,93 +1,59 @@
 # AI Agent 项目上下文
 
-> **新 AI 第一读此文件。** 了解项目状态、架构、当前任务和坑，5 分钟即可上手。
+> 新 AI 第一读此文件。PrivateFinanceExpert 是个人 A 股研究与复盘系统，只提供研究支持，不自动下单。
 
-## 我是谁
+## 当前架构
 
-PrivateFinanceExpert — 个人 A 股 AI 投资分析系统。不自动下单，只做研究支持。
-
-## 当前状态（2026-06-27 晚间）
-
-### ✅ 已完成（7 大模块）
-
-| 模块 | 说明 |
-|------|------|
-| K 线数据库 | 5202 只 A 股 + 6 指数，182 万行日线，通达信 pytdx TCP 直连 |
-| 概念板块 | 361 概念 + 成分股 + K 线 + 资金流，同花顺 10jqka 源 |
-| K 线图表 | LW Charts 原生渲染，蜡烛图+MA+成交量+MACD/KDJ，十字光标+缩放平移 |
-| 指数行情 | 6 大指数实时K线（上证/深证/创业板/科创50/沪深300/上证50） |
-| Z 哥选股 | 7 个策略筛选器 + 预计算信号 + ScreenPage 条件检索页面 |
-| 持仓看板 | 收益概览+持仓表格+目标偏离+新增/调整/删除，SQLite 存储 |
-| 日更系统 | `sync_daily.py` 增量同步个股/指数/概念/资金流/Z哥信号 |
-
-### ⚠️ 已知问题
-
-| 问题 | 详情 |
-|------|------|
-| 概念成分股偏少 | 每只股票平均 2.2 个概念，10jqka 分页限制待排查 |
-| Portfolio 飞书集成 | 旧飞书版 portfolio 端点已删，现在是纯 SQLite 版本 |
-| 搜索代码前缀 | stock_list 表有 sh/sz 前缀，部分 JOIN 需手动去前缀 |
-| Babel 兼容 | `let` 顶层变量 + 函数默认数组参数会触发 Babel bug，避免即可 |
-
-## 架构速览
-
-```
-web/index.html      ← React SPA（单文件 ~1900 行，CDN 加载）
-  ├─ <script>         纯 JS：renderKlineChart (LW Charts)
-  └─ <script babel>   React：Dashboard/Research/Screen/Portfolio/...
-api/main.py          ← FastAPI（20+ 端点）
-core/                ← 业务逻辑
-  ├─ data_fetcher.py    ← K线/价格/概念查询
-  ├─ portfolio.py      ← 持仓计算（收益+目标偏离）
-  ├─ zg_indicators.py  ← Z哥指标（白线/黄线/砖型/KDJ/MACD）
-  ├─ zg_screen.py      ← 7 个策略筛选器
-  └─ zg_config.py      ← Z哥参数
-scripts/
-  ├─ build_kline_db.py    ← 通达信 pytdx → SQLite（--years 2, 3分钟）
-  ├─ build_concept_db.py  ← 同花顺 10jqka → SQLite（--years 2, 7分钟）
-  └─ sync_daily.py        ← 每日增量同步（--days 1, ~90秒）
-data/market_data.sqlite ← 不入 Git（daily_k/stock_concept/concept_kline/zg_signals/portfolio_*）
+```text
+web/src/                         Vite + React 18 模块化 SPA
+  pages/Research.jsx             个股 K 线 / AI 研报响应式分屏
+  components/KlineChart.jsx      Lightweight Charts K 线
+  components/research/           黄白线、砖型图、三周期研报与买卖计划
+api/main.py                      FastAPI 薄接口、后台任务和状态查询
+core/research_snapshot.py        不可变事实快照、来源冲突和严格质量门槛
+core/research_zg.py              权威 Z 哥图表序列与结构化信号
+core/research_analyzers.py       四路并行专业分析器
+core/research_decision.py        动态权重、价格/仓位规则与风险否决
+core/research_service.py         快照 → 门槛 → 指标 → 分析 → 决策 → 持久化
+core/research_store.py           SQLite 任务、版本、有效期和失效生命周期
+data/market_data.sqlite          本地行情、持仓、信号与研报（不入 Git）
 ```
 
-## 快速启动
+## 个股分析契约
 
-```bash
-cd C:\Users\Jeffery\私人文件\Agent\JefferyFinanceExpert
-source .venv/Scripts/activate
+- 页面仅分为 K 线图和 AI 研报两大部分；默认展示关键结果，详细研报按需展开。
+- K 线复用现有实现；黄白线和砖型数据只接受 `/api/zg/{code}` 的后端权威序列，前端不重算。
+- AI 研报固定含短、中、长期三个周期，一句话建议、具体买卖点与依据、价格区间、触发条件、分批仓位、基本面概览和外部新闻影响。
+- 技术面、基本面任一路失败，任意两路分析失败，或严格质量门槛阻断时，不输出明确买卖点。
+- 报告有短期 1 日、中期 7 日、长期 30 日有效期；新财报、重大事件、价格失效规则或 Z 哥趋势反转可令报告失效。
 
-# 后端（守护进程，不会被杀）
-python -c "import subprocess;subprocess.Popen(['.venv\\Scripts\\python.exe','-m','uvicorn','api.main:app','--port','8000'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,close_fds=True)"
+## API
 
-# 前端（3000 端口）
-cmd //c "taskkill /F /IM node.exe 2>nul" 2>&1
-npx serve web -l 3000 --no-clipboard
+```text
+POST /api/research/ai/{code}/start
+GET  /api/research/ai/jobs/{job_id}
+GET  /api/research/ai/{code}/current
+GET  /api/research/ai/{code}/history
+GET  /api/zg/{code}
 ```
 
-## 数据源策略
+## 本地启动与验证
 
-| 用途 | 首选 | 备选 | 状态 |
-|------|------|------|:--:|
-| 个股K线 | 通达信 pytdx (TCP) | — | ✅ |
-| 指数K线 | 通达信 get_index_bars | — | ✅ |
-| 概念板块 | 同花顺 10jqka | — | ✅ |
-| 实时价 | 通达信 + daily_k | Sina | ✅ |
-| 板块资金流 | 同花顺 data.10jqka.com.cn | — | ✅ |
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn api.main:app --port 8000
+Set-Location web
+npm.cmd install --include=dev
+npm.cmd run dev -- --port 3000
+npm.cmd test
+npm.cmd run build
+```
 
-## Git 注意
-
-- **SSH remote**：`git@github.com:yunfan990107-Jeffery/JefferyFinanceExpert.git`
-- 密钥：`~/.ssh/id_ed25519`
-- 本机 HTTPS 不通（443 被墙）
-- `data/` `.env` `.claude/` `.superpowers/` 不入 Git
-- Windows 11, Git Bash, Python 3.13 (Miniconda3)
+LLM 默认配置：`LLM_BASE_URL=https://api.deepseek.com`、`LLM_MODEL=deepseek-v4-flash`、`LLM_THINKING=enabled`。真实 `LLM_API_KEY` 只能写入本机 `.env` 或进程环境，禁止写入源码、测试、文档或日志。
 
 ## 红线
 
-- 不要改 `core/` 已定义的函数签名
-- 不写任何真实下单/交易执行代码
-- 不提交 `.env` 或密钥
-- 新增功能按 brainstorming → writing-plans → TDD → verify 流程
-- 遇到 BUG 先用 systematic-debugging，不要猜
-- KlineChart 用 `var` 不用 `const`（Babel 兼容）
-- 不要在顶层用 `let`（Babel 兼容）
-- 不要用默认数组参数（Babel 兼容）
+- 不写自动下单或交易执行代码。
+- 不提交 `.env`、密钥、个人数据或 `data/` 数据库。
+- 研究事实必须有来源和时间；LLM 输出必须经过 Pydantic 严格校验。
+- 大迭代使用 Superpowers；功能与修复遵循 TDD，完成前运行针对性测试、全量回归和前端构建。
+- 保留用户已有未提交修改；禁止 reset、checkout 或覆盖无关文件。

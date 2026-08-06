@@ -178,6 +178,7 @@ async def synthesize_report(
         "z_ge_signals": [signal.model_dump(mode="json") for signal in signals],
         "analyzers": [result.model_dump(mode="json") for result in analyzer_results],
         "weights": DEFAULT_WEIGHTS,
+        "output_schema": ResearchReport.model_json_schema(),
     }
     raw = await achat(
         system_prompt,

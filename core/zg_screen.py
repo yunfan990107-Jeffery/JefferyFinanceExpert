@@ -58,6 +58,8 @@ def _resolve_klines(
     frame = df if df is not None else _load_klines(code, days)
     if frame is None or len(frame) < 60:
         return None
+    if frame.attrs.get("_zg_canonical_frame") is True:
+        return frame
     if "date" not in frame.columns:
         return None
     try:

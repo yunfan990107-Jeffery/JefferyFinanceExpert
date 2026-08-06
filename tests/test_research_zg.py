@@ -340,11 +340,16 @@ def test_zg_endpoint_loads_once_then_runs_screeners_and_builds(monkeypatch):
     api_main = importlib.import_module("api.main")
     calls = []
     frame = pd.DataFrame({"sentinel": range(60)})
+    prepared = pd.DataFrame({"prepared": range(60)})
     bundle = {"code": "600000", "chart": {}, "signals": []}
 
     def fake_load(code):
         calls.append(("load", code))
         return frame
+
+    def fake_prepare(received_frame):
+        calls.append(("prepare", received_frame))
+        return prepared
 
     def screener(code, received_frame):
         calls.append(("screen", code, received_frame))
@@ -357,6 +362,7 @@ def test_zg_endpoint_loads_once_then_runs_screeners_and_builds(monkeypatch):
     research_zg = _module()
     monkeypatch.setattr(research_zg, "SCREENERS", {"B1": screener})
     monkeypatch.setattr(api_main, "_load_zg_frame", fake_load, raising=False)
+    monkeypatch.setattr(api_main, "prepare_zg_frame", fake_prepare, raising=False)
     monkeypatch.setattr(api_main, "build_zg_bundle", fake_build, raising=False)
 
     response = api_main.zg_analysis("600000")
@@ -364,14 +370,27 @@ def test_zg_endpoint_loads_once_then_runs_screeners_and_builds(monkeypatch):
     assert response == {"data": bundle}
     assert calls == [
         ("load", "600000"),
-        ("screen", "600000", frame),
+        ("prepare", frame),
+        ("screen", "600000", prepared),
         (
             "build",
             "600000",
-            frame,
+            prepared,
             {"B1": {"hit": True, "score": 5, "details": "5/6"}},
         ),
     ]
+
+
+def test_prepare_zg_frame_is_sorted_and_reusable(sample_frame):
+    module = _module()
+    shuffled = sample_frame.sample(frac=1, random_state=11).reset_index(drop=True)
+
+    prepared = module.prepare_zg_frame(shuffled)
+    validated, reason = module._validated_frame(prepared)
+
+    assert prepared["date"].is_monotonic_increasing
+    assert validated is prepared
+    assert reason is None
 
 
 def test_production_screeners_accept_shared_frame_without_loading(

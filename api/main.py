@@ -18,8 +18,7 @@ from pydantic import BaseModel
 from core import data_fetcher, intel, calibration, portfolio
 from core.feishu_client import FeishuClient
 from core.config import config
-from core.stock_research import research_stock
-from core.research_zg import build_zg_bundle, run_screeners
+from core.research_zg import build_zg_bundle, prepare_zg_frame, run_screeners
 from core.research_snapshot import ProjectDataProvider
 from core.research_service import ResearchService
 from core.research_store import ResearchStore
@@ -265,16 +264,6 @@ def get_current_ai_research(code: str):
 def get_ai_research_history(code: str):
     return {"data": research_store.list_history(code)}
 
-@app.get("/api/research/{code}")
-def stock_research(code: str):
-    """Deprecated legacy research endpoint; retained until the UI migration."""
-    try:
-        report = research_stock(code)
-        return {"data": report}
-    except Exception as e:
-        return {"data": None, "error": str(e)}
-
-
 @app.get("/api/stock/price/{code}")
 def stock_price(code: str):
     """获取个股最新价格。"""
@@ -476,8 +465,7 @@ def zg_analysis(code: str):
     """个股 Z 哥战法分析。"""
     try:
         frame = _load_zg_frame(code)
-        if len(frame) < 60:
-            return {"data": {"error": "数据不足"}}
+        frame = prepare_zg_frame(frame)
         screener_results = run_screeners(code, frame)
         bundle = build_zg_bundle(
             code,

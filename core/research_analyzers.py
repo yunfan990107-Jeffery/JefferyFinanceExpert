@@ -33,6 +33,7 @@ def _user_prompt(
         "dimension": dimension,
         "snapshot": snapshot.model_dump(mode="json"),
         "z_ge_signals": [signal.model_dump(mode="json") for signal in signals],
+        "output_schema": AnalyzerResult.model_json_schema(),
     }
     return json.dumps(payload, ensure_ascii=False)
 

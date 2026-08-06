@@ -21,17 +21,18 @@
 ## 平台分工
 - **飞书** = 云端数据库/系统记录源（判断、持仓、决策、研究、复盘）
 - **Git** = 纯代码库（本仓库），不放数据
-- **WebUI** = React SPA（`web/index.html`，CDN 单文件，7 页）+ FastAPI 后端（`api/main.py`）
+- **WebUI** = Vite 构建的 React 18 模块化 SPA + FastAPI 薄接口层
 - **本地数据** = K 线等可再生数据放 `data/`（不入 Git），通过 `scripts/build_*.py` 生成
 
 ## 技术栈
-Python 3.13+ · FastAPI · React 18 (CDN) · Chart.js 4.4 · 通达信 pytdx · 飞书多维表格 · LLM(DeepSeek) · pandas
+Python 3.13+ · FastAPI · Pydantic 2 · React 18 · Vite 5 · Lightweight Charts · DeepSeek V4 Flash · pandas · SQLite
 
 ## 快速开始
 ```bash
 python -m venv .venv && source .venv/Scripts/activate   # Windows Git Bash
 pip install -r requirements.txt
-cp .env.example .env        # 填入飞书 app_id/secret 与各表 token
+pip install -r requirements-dev.txt
+cp .env.example .env        # 密钥只写本机 .env，默认模型 deepseek-v4-flash
 
 # 构建本地数据库（首次）
 python scripts/build_kline_db.py --years 2 --workers 4
@@ -39,19 +40,19 @@ python scripts/build_concept_db.py --years 2
 
 # 启动后端 + 前端
 python -m uvicorn api.main:app --port 8000 &
-npx serve web -l 3000 --no-clipboard
+cd web && npm install --include=dev && npm run dev -- --port 3000
 ```
 
 ## 目录
 ```
-web/        React SPA 前端（单文件 index.html）
-core/       业务逻辑模块（feishu_client / calibration / portfolio / llm_client / config）
+web/        Vite + React 模块化前端（个股页为 K 线 / AI 研报分屏）
+core/       数据快照、Z 哥指标、四路分析、综合决策、任务和报告生命周期
 agents/     AI 角色提示词（quality_review.md）
 templates/  研究/风险/决策模板
 docs/       开发约定 + 任务卡(tasks/)
 tests/      单元测试
-	data/       本地 K 线 + 概念板块数据库（gitignore，通过 build_*.py 生成）
-	scripts/    建库脚本（build_kline_db.py / build_concept_db.py）
+data/       本地 K 线、概念板块、持仓和研报数据库（gitignore）
+scripts/    建库与日更脚本
 ```
 
 ## 开发环境（本机）
@@ -80,5 +81,4 @@ https://github.com/yunfan990107-Jeffery/JefferyFinanceExpert.git
 ---
 
 ## 现状
-**P0 已全部完成 🎉**：飞书 6 表已建（在知识库内）、`feishu_client` / `calibration` / `portfolio` / `llm_client` 已实现、Streamlit 三页可用、复盘接 DeepSeek 自动点评、一份茅台示范研究已入库。
-下一阶段 **P1**（数据层 AkShare / 个股深度研究 / 信息筛选 / 认知档案）任务卡见 `docs/tasks/T1-*.md`，可分配。
+个股分析已升级为严格的模块化决策引擎：统一不可变快照与质量门槛、Z 哥权威黄白线/砖型图、技术/基本面/行业宏观/新闻四路并行分析、短中长期动态权重、价格区间与触发条件、分批仓位、风险否决、有效期和事件失效。系统只生成研究建议，绝不自动下单。

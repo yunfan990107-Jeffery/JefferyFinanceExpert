@@ -16,7 +16,7 @@ from core.research_analyzers import run_analyzers
 from core.research_decision import DecisionValidationError, synthesize_report
 from core.research_models import ResearchJob, ResearchReport, SourceStamp, ZgSignal
 from core.research_store import ResearchStore, evaluate_lifecycle
-from core.research_zg import build_zg_bundle, run_screeners
+from core.research_zg import build_zg_bundle, prepare_zg_frame, run_screeners
 from core.stock_events import get_stock_events
 from core.stock_news import search_news
 
@@ -129,7 +129,7 @@ class ResearchService:
                 )
 
             job = self._update(job, stage="z_ge", progress=STAGES["z_ge"])
-            frame = pd.DataFrame(snapshot.kline)
+            frame = prepare_zg_frame(pd.DataFrame(snapshot.kline))
             bundle = build_zg_bundle(
                 snapshot.code,
                 frame,

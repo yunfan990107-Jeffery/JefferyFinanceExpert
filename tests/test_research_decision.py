@@ -1,4 +1,5 @@
 import asyncio
+import json
 
 import pytest
 
@@ -66,3 +67,19 @@ def test_synthesizer_rejects_invalid_json(monkeypatch):
 
     with pytest.raises(DecisionValidationError):
         asyncio.run(synthesize_report(snapshot, snapshot.evaluate_quality(), [], []))
+
+
+def test_synthesizer_prompt_contains_report_schema(monkeypatch):
+    from core.research_decision import synthesize_report
+
+    captured = {}
+
+    async def valid(_system, user, **_kwargs):
+        captured.update(json.loads(user))
+        return make_report().model_dump_json()
+
+    monkeypatch.setattr("core.research_decision.achat", valid)
+    snapshot = make_snapshot()
+    asyncio.run(synthesize_report(snapshot, snapshot.evaluate_quality(), [], []))
+
+    assert "properties" in captured["output_schema"]

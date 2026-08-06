@@ -94,3 +94,28 @@ def test_chat_sends_json_and_thinking_options(monkeypatch):
 
     assert captured["response_format"] == {"type": "json_object"}
     assert captured["thinking"] == {"type": "enabled"}
+
+
+def test_analyzer_prompt_contains_strict_output_schema(monkeypatch):
+    from core.research_analyzers import run_analyzers
+
+    prompts = []
+
+    async def fake_chat(_system, user, **_kwargs):
+        payload = json.loads(user)
+        prompts.append(payload)
+        return json.dumps(
+            {
+                "dimension": payload["dimension"],
+                "score": 50,
+                "summary": "ok",
+                "evidence": [],
+                "risks": [],
+                "details": "detail",
+            }
+        )
+
+    monkeypatch.setattr("core.research_analyzers.achat", fake_chat)
+    asyncio.run(run_analyzers(make_snapshot(), []))
+
+    assert all("properties" in prompt["output_schema"] for prompt in prompts)

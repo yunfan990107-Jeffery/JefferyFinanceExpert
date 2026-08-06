@@ -30,6 +30,8 @@ logger = logging.getLogger(__name__)
 
 ZG_VERSION = "zg-2026-08"
 REQUIRED_COLUMNS = ("date", "open", "high", "low", "close", "volume")
+_PREPARED_ATTR = "_zg_canonical_frame"
+_AMOUNT_REASON_ATTR = "_zg_amount_unavailable_reason"
 SCREENER_HORIZONS = {
     "B1": "short",
     "红砖": "short",
@@ -210,11 +212,21 @@ def build_zg_bundle(
     }
 
 
+def prepare_zg_frame(df: pd.DataFrame) -> pd.DataFrame:
+    """Validate and canonicalize one frame for every Z Ge consumer."""
+    frame, _ = _validated_frame(df)
+    return frame
+
+
 def _validated_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, str | None]:
+    if isinstance(df, pd.DataFrame) and df.attrs.get(_PREPARED_ATTR) is True:
+        return df, df.attrs.get(_AMOUNT_REASON_ATTR)
     if not isinstance(df, pd.DataFrame):
         raise ValueError("Z Ge market data must be a pandas DataFrame")
     if df.empty:
         raise ValueError("Z Ge market data must not be empty")
+    if len(df) < 60:
+        raise ValueError("Z Ge market data requires at least 60 rows")
     missing = [column for column in REQUIRED_COLUMNS if column not in df.columns]
     if missing:
         raise ValueError(f"Z Ge market data missing columns: {', '.join(missing)}")
@@ -254,6 +266,8 @@ def _validated_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, str | None]:
             else:
                 amount_unavailable_reason = "amount_invalid"
     frame = frame.sort_values("date", kind="stable").reset_index(drop=True)
+    frame.attrs[_PREPARED_ATTR] = True
+    frame.attrs[_AMOUNT_REASON_ATTR] = amount_unavailable_reason
     return frame, amount_unavailable_reason
 
 
