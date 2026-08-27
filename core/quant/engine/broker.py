@@ -1,0 +1,92 @@
+"""日线撮合器：保守 next-open 模型。
+
+- 信号在 t 收盘生成，订单在 t+1 开盘按 ``open``（含滑点）撮合。
+- 停牌、涨跌停锁死、数据质量阻断、T+1、整手与现金/持仓充足性逐一检查。
+- 撮合器只看订单、当日行情行与组合账户，不引用任何具体策略实现。
+"""
+from __future__ import annotations
+
+from typing import Any
+
+from core.quant.contracts import (
+    Fill,
+    OrderDecision,
+    OrderRequest,
+    OrderSide,
+    OrderStatus,
+    RejectReason,
+)
+from core.quant.engine.constraints import check_tradability, sellable_shares
+from core.quant.engine.costs import CostModel
+
+
+class Broker:
+    """对单日行情执行单笔订单的撮合器。"""
+
+    def __init__(self, cost_model: CostModel):
+        self.cost_model = cost_model
+
+    def execute(
+        self,
+        order: OrderRequest,
+        bar: Any,
+        portfolio,
+    ) -> OrderDecision:
+        """撮合一笔订单；bar 为 None 表示当日无该证券行情。"""
+        if bar is None:
+            return OrderDecision(
+                status=OrderStatus.REJECTED, reject_reason=RejectReason.DATA_QUALITY
+            )
+
+        reason = check_tradability(
+            order.side,
+            bar,
+            persistent=order.persistent,
+            quantity=order.quantity,
+            lot_size=self.cost_model.lot_size,
+        )
+        if reason is not None:
+            return OrderDecision(status=OrderStatus.REJECTED, reject_reason=reason)
+
+        fill_price = self.cost_model.fill_price(order.side, float(bar["open"]))
+        costs = self.cost_model.costs(order.side, fill_price, order.quantity)
+        notional = fill_price * order.quantity
+
+        if order.side == OrderSide.BUY:
+            total_debit = notional + costs.total
+            if portfolio.cash + 1e-9 < total_debit:
+                return OrderDecision(
+                    status=OrderStatus.REJECTED,
+                    reject_reason=RejectReason.INSUFFICIENT_CASH,
+                )
+        else:
+            position = portfolio.positions.get(order.ts_code)
+            shares = position.shares if position is not None else 0
+            locked = position.locked_shares if position is not None else 0
+            if order.quantity > shares:
+                return OrderDecision(
+                    status=OrderStatus.REJECTED,
+                    reject_reason=RejectReason.INSUFFICIENT_POSITION,
+                )
+            if order.quantity > sellable_shares(shares, locked):
+                return OrderDecision(
+                    status=OrderStatus.REJECTED,
+                    reject_reason=RejectReason.T_PLUS_ONE,
+                )
+
+        slippage_amount = round(
+            (fill_price - float(bar["open"])) * order.quantity, 2
+        )
+        fill = Fill(
+            order_id=order.order_id,
+            ts_code=order.ts_code,
+            side=order.side,
+            trade_date=bar["trade_date"],
+            quantity=order.quantity,
+            price=fill_price,
+            commission=costs.commission,
+            stamp_duty=costs.stamp_duty,
+            transfer_fee=costs.transfer_fee,
+            slippage=slippage_amount,
+        )
+        return OrderDecision(status=OrderStatus.FILLED, fill=fill)
