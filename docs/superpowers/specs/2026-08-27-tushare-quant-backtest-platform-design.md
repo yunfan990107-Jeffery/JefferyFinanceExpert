@@ -3,7 +3,7 @@
 > 日期：2026-08-27  
 > 项目：JefferyFinanceExpert / PrivateFinanceExpert  
 > 文档性质：总体设计、实施分解与 AI 交接基线  
-> 当前状态：设计已固化，等待用户审查；尚未开始业务代码实现
+> 当前状态：用户已确认设计；尚未开始业务代码实现
 
 ## 1. 建设目标
 
@@ -244,9 +244,10 @@ DuckDB 采用单写者协调：同步任务写库时不启动写结果的回测�
 股票池构建分为两个阶段：
 
 1. 静态候选池：`list_status=L`、`market=主板`、交易所为 SSE/SZSE、当前名称不含 ST，并用主板代码前缀做防御性校验。
-2. 逐日可交易状态：交易日已经上市、存在行情、未停牌、当日历史名称不含 ST/＊ST/SST、具备涨跌停和复权数据。
+2. 逐日市场可交易状态：交易日已经上市、存在行情、未停牌，并具备涨跌停和复权数据。
+3. 逐日开仓资格：市场可交易，且当日历史名称不含 ST/＊ST/SST。市场可交易和开仓资格必须是两个字段，避免股票进入 ST 后连风险卖出都被错误阻止。
 
-由于 `stock_st` 无权限，历史 ST 由 `namechange` 近似。近似区间内禁止开仓；持仓在名称进入 ST 区间后生成风险退出信号，等待首个可卖交易日执行。报告标记 `historical_st_source=namechange_approx`。
+由于 `stock_st` 无权限，历史 ST 由 `namechange` 近似。近似区间内 `is_entry_eligible=False`，但只要没有停牌或跌停锁死仍允许卖出；持仓在名称进入 ST 区间后生成风险退出信号，等待首个可卖交易日执行。报告标记 `historical_st_source=namechange_approx`。
 
 当前非 ST、当前上市股票池不会补入已退市股票，因此所有报告固定展示 `survivorship_bias=current_listed_universe`。
 
@@ -647,5 +648,4 @@ Q1 至 Q5 可以同步开工，因为它们只依赖 Q0 协议和共享测试夹
 
 ## 19. 实施前置条件
 
-本计划书经用户审查确认后，再生成逐任务、逐文件、TDD 粒度的实现计划。实现计划应按 Q0-Q7 拆分，使每个工作包可以交给不同 AI 独立执行，也允许由同一个 AI 按合并顺序串行完成。
-
+本计划书已由用户确认。逐任务、逐文件、TDD 粒度的实现计划位于 `docs/superpowers/plans/2026-08-27-tushare-quant-backtest-platform.md`，独立委派任务卡位于 `docs/superpowers/tasks/quant/`。
