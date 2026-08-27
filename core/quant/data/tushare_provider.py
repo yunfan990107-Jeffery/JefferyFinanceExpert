@@ -45,6 +45,8 @@ _FATAL_MARKERS = (
 
 _MAX_ATTEMPTS = 5  # initial call plus at most 4 retries
 
+_NAME_CHANGE_START_YEAR = 1998  # ST regime began; earlier names add nothing
+
 _FIELDS_STOCK_BASIC = "ts_code,symbol,name,market,exchange,list_status,list_date,delist_date"
 _FIELDS_TRADE_CAL = "exchange,cal_date,is_open,pretrade_date"
 _FIELDS_NAMECHANGE = "ts_code,name,start_date,end_date,ann_date,change_reason"
@@ -209,7 +211,27 @@ class TushareProvider:
         return pd.concat(frames, ignore_index=True)
 
     def name_changes(self) -> pd.DataFrame:
-        return self._call("namechange", fields=_FIELDS_NAMECHANGE)
+        """Full historical name changes, paged by start-year.
+
+        The Tushare ``namechange`` endpoint caps a single call at 10000 rows;
+        the full history exceeds that, so it is fetched one year at a time
+        (roughly 400-500 records per year, starting from 1998 when the ST
+        regime began).
+        """
+        frames = []
+        current_year = datetime.now().year
+        for year in range(_NAME_CHANGE_START_YEAR, current_year + 1):
+            frame = self._call(
+                "namechange",
+                start_date=f"{year}0101",
+                end_date=f"{year}1231",
+                fields=_FIELDS_NAMECHANGE,
+            )
+            if frame is not None and not frame.empty:
+                frames.append(frame)
+        if not frames:
+            return pd.DataFrame()
+        return pd.concat(frames, ignore_index=True)
 
     def daily(self, trade_date: date) -> pd.DataFrame:
         return self._call(

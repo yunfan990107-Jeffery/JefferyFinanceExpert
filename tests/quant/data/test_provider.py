@@ -265,3 +265,49 @@ def test_throttle_sleeps_between_calls() -> None:
 
     assert len(sleep_durations) == 1
     assert sleep_durations[0] == pytest.approx(1.0)
+
+
+class SegmentedNamechangeClient:
+    """Serves namechange rows per start-year segment, like the real API."""
+
+    def __init__(self, year_rows: dict[int, pd.DataFrame]) -> None:
+        self.year_rows = year_rows
+        self.calls: list[dict[str, object]] = []
+
+    def namechange(self, **kwargs: object) -> pd.DataFrame:
+        self.calls.append(dict(kwargs))
+        start_year = int(str(kwargs["start_date"])[:4])
+        return self.year_rows.get(start_year, pd.DataFrame())
+
+
+def _namechange_row(ts_code: str, name: str, start_date: str) -> pd.DataFrame:
+    return pd.DataFrame(
+        [
+            {
+                "ts_code": ts_code,
+                "name": name,
+                "start_date": start_date,
+                "end_date": None,
+                "ann_date": start_date,
+                "change_reason": "测试",
+            }
+        ]
+    )
+
+
+def test_name_changes_paginates_by_year() -> None:
+    client = SegmentedNamechangeClient(
+        {
+            2020: _namechange_row("600000.SH", "ST浦发", "20200101"),
+            2021: _namechange_row("000001.SZ", "平安银行", "20210301"),
+        }
+    )
+    provider = make_provider(client)
+
+    frame = provider.name_changes()
+
+    assert len(frame) == 2
+    assert set(frame["ts_code"]) == {"600000.SH", "000001.SZ"}
+    requested_years = {int(str(call["start_date"])[:4]) for call in client.calls}
+    assert {2020, 2021} <= requested_years
+    assert len(client.calls) >= 28  # covers 1998 through the current year
