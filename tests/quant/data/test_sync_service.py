@@ -125,6 +125,7 @@ class FakeProvider:
         self.calls: list[tuple[str, tuple[object, ...]]] = []
         self.trade_dates: list[date] = list(DATES)
         self.failures: dict[tuple[str, date], Exception] = {}
+        self.empty_daily: set[date] = set()
 
     def _record(self, name: str, *args: object) -> None:
         self.calls.append((name, args))
@@ -163,6 +164,8 @@ class FakeProvider:
     def daily(self, trade_date: date) -> pd.DataFrame:
         self._record("daily", trade_date)
         self._maybe_fail("daily", trade_date)
+        if trade_date in self.empty_daily:
+            return pd.DataFrame()
         return _daily_frame(trade_date)
 
     def adj_factor(self, trade_date: date) -> pd.DataFrame:
@@ -323,3 +326,26 @@ def test_sync_metadata_marks_current_st(service: SyncService, repo: QuantReposit
         "SELECT is_current_st FROM security_master WHERE ts_code = '600000.SH'"
     ).fetchone()
     assert row == (True,)
+
+
+def test_backfill_skips_partition_without_daily_data(
+    service: SyncService, provider: FakeProvider, repo: QuantRepository
+) -> None:
+    provider.empty_daily = {DATES[2]}
+
+    service.backfill(DATES[0], DATES[-1])
+
+    assert repo.data_version() == DATES[1].strftime("%Y%m%d")
+    row = repo.connection.execute(
+        "SELECT status FROM sync_run WHERE endpoint = 'daily_partition' "
+        "AND request_json LIKE '%20260107%'"
+    ).fetchone()
+    assert row == ("skipped",)
+    assert _raw_count(repo, "raw_daily") == 2 * len(CODES)
+
+    provider.empty_daily = set()
+    service.backfill(DATES[0], DATES[-1])
+
+    assert repo.data_version() == DATES[-1].strftime("%Y%m%d")
+    assert _raw_count(repo, "raw_daily") == len(DATES) * len(CODES)
+    assert provider.count("daily", DATES[2]) == 2

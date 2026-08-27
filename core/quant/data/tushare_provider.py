@@ -46,7 +46,7 @@ _FATAL_MARKERS = (
 _MAX_ATTEMPTS = 5  # initial call plus at most 4 retries
 
 _FIELDS_STOCK_BASIC = "ts_code,symbol,name,market,exchange,list_status,list_date,delist_date"
-_FIELDS_TRADE_CAL = "cal_date,is_open,pretrade_date"
+_FIELDS_TRADE_CAL = "exchange,cal_date,is_open,pretrade_date"
 _FIELDS_NAMECHANGE = "ts_code,name,start_date,end_date,ann_date,change_reason"
 _FIELDS_DAILY = "ts_code,trade_date,open,high,low,close,pre_close,change,pct_chg,vol,amount"
 _FIELDS_ADJ_FACTOR = "ts_code,trade_date,adj_factor"
@@ -188,13 +188,25 @@ class TushareProvider:
         )
 
     def trade_calendar(self, start: date, end: date) -> pd.DataFrame:
-        return self._call(
-            "trade_cal",
-            exchange="SSE",
-            start_date=_format_date(start),
-            end_date=_format_date(end),
-            fields=_FIELDS_TRADE_CAL,
-        )
+        """Calendar for both exchanges; SSE and SZSE trading days coincide.
+
+        The design requires both exchange calendars in ``trade_calendar``;
+        fetching them separately keeps the primary key meaningful.
+        """
+        frames = []
+        for exchange in ("SSE", "SZSE"):
+            frame = self._call(
+                "trade_cal",
+                exchange=exchange,
+                start_date=_format_date(start),
+                end_date=_format_date(end),
+                fields=_FIELDS_TRADE_CAL,
+            )
+            if frame is not None and not frame.empty:
+                frames.append(frame)
+        if not frames:
+            return pd.DataFrame()
+        return pd.concat(frames, ignore_index=True)
 
     def name_changes(self) -> pd.DataFrame:
         return self._call("namechange", fields=_FIELDS_NAMECHANGE)

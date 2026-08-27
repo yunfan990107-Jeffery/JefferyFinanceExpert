@@ -109,11 +109,14 @@ def test_each_method_calls_expected_endpoint_and_params() -> None:
     assert "ts_code" in calls["stock_basic"]["fields"]
     assert "market" in calls["stock_basic"]["fields"]
 
-    assert calls["trade_cal"]["exchange"] == "SSE"
-    assert calls["trade_cal"]["start_date"] == "20260105"
-    assert calls["trade_cal"]["end_date"] == "20260116"
-    assert "cal_date" in calls["trade_cal"]["fields"]
-    assert "pretrade_date" in calls["trade_cal"]["fields"]
+    trade_cal_calls = [kwargs for name, kwargs in client.calls if name == "trade_cal"]
+    assert sorted(kwargs["exchange"] for kwargs in trade_cal_calls) == ["SSE", "SZSE"]
+    for kwargs in trade_cal_calls:
+        assert kwargs["start_date"] == "20260105"
+        assert kwargs["end_date"] == "20260116"
+        assert "exchange" in kwargs["fields"]
+        assert "cal_date" in kwargs["fields"]
+        assert "pretrade_date" in kwargs["fields"]
 
     assert "ts_code" in calls["namechange"]["fields"]
     assert "start_date" in calls["namechange"]["fields"]

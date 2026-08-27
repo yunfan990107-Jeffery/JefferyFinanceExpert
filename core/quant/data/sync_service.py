@@ -90,11 +90,13 @@ class SyncService:
         calendar = self._sync_metadata(start, end, calendar_frame=None)
         if calendar is None or calendar.empty:
             return
-        open_days = [
-            day
-            for day, is_open in zip(calendar["cal_date"], calendar["is_open"])
-            if int(is_open) == 1
-        ]
+        open_days = sorted(
+            {
+                day
+                for day, is_open in zip(calendar["cal_date"], calendar["is_open"])
+                if int(is_open) == 1
+            }
+        )
         completed = self._repository.completed_partition_dates(start, end)
         for day in open_days:
             if day in completed:
@@ -120,6 +122,15 @@ class SyncService:
         run_id = self._repository.begin_sync_run(_PARTITION_ENDPOINT, request)
         try:
             daily = self._provider.daily(day)
+            if daily is None or daily.empty:
+                # The day's daily bars are not published yet (Tushare updates
+                # after market close). Mark skipped, not done, so a later
+                # sync retries the partition instead of leaving a permanent
+                # gap in the raw_daily history.
+                self._repository.finish_sync_run(
+                    run_id, "skipped", 0, "daily data not published yet"
+                )
+                return
             adjustment = self._provider.adj_factor(day)
             basic = self._provider.daily_basic(day)
             limits = self._provider.stock_limits(day)
