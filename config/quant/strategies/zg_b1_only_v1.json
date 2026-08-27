@@ -1,0 +1,13 @@
+{
+  "strategy_id": "zg_b1_only_v1",
+  "version": "1.0.0",
+  "universe": "current_mainboard_non_st",
+  "factors": [
+    {"name": "zg.b1.v1", "version": "1.0.0", "params": {}}
+  ],
+  "entry": {"field": "zg.b1.v1.compat_hit_4_of_5", "op": "eq", "value": true},
+  "ranking": {"field": "zg.b1.v1.score_0_100", "direction": "desc"},
+  "exit_profile": "trend_risk_v1",
+  "portfolio": {"max_positions": 10, "target_weight": 0.1},
+  "execution": {"signal_at": "close", "fill_at": "next_open"}
+}

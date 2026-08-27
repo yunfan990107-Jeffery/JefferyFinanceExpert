@@ -1,0 +1,20 @@
+{
+  "strategy_id": "zg_combo_v1",
+  "version": "1.0.0",
+  "universe": "current_mainboard_non_st",
+  "factors": [
+    {"name": "zg.b1.v1", "version": "1.0.0", "params": {}},
+    {"name": "zg.brick.v1", "version": "1.0.0", "params": {}},
+    {"name": "price_volume.double_up_five.v1", "version": "1.0.0", "params": {}}
+  ],
+  "entry": {
+    "all": [
+      {"field": "price_volume.double_up_five.v1.hit", "op": "eq", "value": true},
+      {"field": "composite_score", "op": "gte", "value": 65}
+    ]
+  },
+  "ranking": {"field": "composite_score", "direction": "desc"},
+  "exit_profile": "trend_risk_v1",
+  "portfolio": {"max_positions": 10, "target_weight": 0.1},
+  "execution": {"signal_at": "close", "fill_at": "next_open"}
+}
