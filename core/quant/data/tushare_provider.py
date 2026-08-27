@@ -1,0 +1,236 @@
+"""Tushare Pro adapter implementing :class:`MarketDataProvider`.
+
+The adapter is a pure translation layer: it never touches DuckDB, factors
+or backtest logic. The Tushare SDK is imported lazily so tests and offline
+environments only need an injected client.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import random
+import time
+from collections.abc import Callable
+from datetime import date, datetime
+from typing import Any
+
+import pandas as pd
+
+from core.quant.errors import QuantError
+
+_RETRYABLE_EXCEPTIONS = (TimeoutError, ConnectionError)
+
+# Message fragments that mark transient server-side conditions (rate limits,
+# throttling, gateway errors) which are safe to retry.
+_RETRYABLE_MARKERS = (
+    "每分钟",
+    "访问频率",
+    "过于频繁",
+    "频次限制",
+    "too many requests",
+    "timeout",
+    "timed out",
+    "502",
+    "503",
+    "504",
+)
+
+# Message fragments that mark permanent failures: no amount of retrying
+# changes the outcome, so the adapter fails fast with the endpoint name.
+_FATAL_MARKERS = (
+    "权限",
+    "积分不足",
+)
+
+_MAX_ATTEMPTS = 5  # initial call plus at most 4 retries
+
+_FIELDS_STOCK_BASIC = "ts_code,symbol,name,market,exchange,list_status,list_date,delist_date"
+_FIELDS_TRADE_CAL = "cal_date,is_open,pretrade_date"
+_FIELDS_NAMECHANGE = "ts_code,name,start_date,end_date,ann_date,change_reason"
+_FIELDS_DAILY = "ts_code,trade_date,open,high,low,close,pre_close,change,pct_chg,vol,amount"
+_FIELDS_ADJ_FACTOR = "ts_code,trade_date,adj_factor"
+_FIELDS_DAILY_BASIC = (
+    "ts_code,trade_date,close,turnover_rate,turnover_rate_f,volume_ratio,"
+    "total_share,float_share,free_share,total_mv,circ_mv,limit_status"
+)
+_FIELDS_STK_LIMIT = "ts_code,trade_date,pre_close,up_limit,down_limit"
+_FIELDS_SUSPEND = "ts_code,trade_date,suspend_timing,suspend_type"
+_FIELDS_INDEX_DAILY = (
+    "ts_code,trade_date,open,high,low,close,pre_close,change,pct_chg,vol,amount"
+)
+
+_DATE_COLUMNS = (
+    "trade_date",
+    "cal_date",
+    "pretrade_date",
+    "start_date",
+    "end_date",
+    "ann_date",
+    "list_date",
+    "delist_date",
+)
+
+
+def _format_date(value: date) -> str:
+    return value.strftime("%Y%m%d")
+
+
+def _parse_date(value: Any) -> date | None:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    text = str(value).strip().replace("-", "")
+    if not text or text.lower() in ("nan", "none", "nat"):
+        return None
+    return datetime.strptime(text, "%Y%m%d").date()
+
+
+class TushareProvider:
+    """Tushare Pro adapter with throttling and bounded retries.
+
+    ``client`` and ``clock``/``sleep`` are injectable for offline tests. The
+    token is resolved from the constructor argument or ``TUSHARE_TOKEN`` and
+    must never leak into exception messages or logs.
+    """
+
+    def __init__(
+        self,
+        token: str | None = None,
+        calls_per_minute: float = 180,
+        client: Any | None = None,
+        clock: Callable[[], float] | None = None,
+        sleep: Callable[[float], None] | None = None,
+    ) -> None:
+        resolved = token or os.environ.get("TUSHARE_TOKEN") or None
+        if not resolved:
+            raise QuantError(
+                "Tushare token missing: pass token or set TUSHARE_TOKEN"
+            )
+        self._token = resolved
+        if calls_per_minute <= 0:
+            raise QuantError("calls_per_minute must be positive")
+        self._min_interval = 60.0 / calls_per_minute
+        self._client = client
+        self._clock = clock or time.monotonic
+        self._sleep = sleep or time.sleep
+        self._next_allowed: float | None = None
+        self._rng = random.Random()
+
+    @property
+    def token(self) -> str:
+        return self._token
+
+    def _ensure_client(self) -> Any:
+        if self._client is None:
+            import tushare  # lazy: tests and offline runs never import it
+
+            self._client = tushare.pro_api(self._token)
+        return self._client
+
+    def _throttle(self) -> None:
+        now = self._clock()
+        if self._next_allowed is not None and now < self._next_allowed:
+            self._sleep(self._next_allowed - now)
+        self._next_allowed = (
+            max(now, self._next_allowed if self._next_allowed is not None else now)
+            + self._min_interval
+        )
+
+    def _is_retryable(self, error: Exception) -> bool:
+        if isinstance(error, _RETRYABLE_EXCEPTIONS):
+            return True
+        message = str(error)
+        if any(marker in message for marker in _FATAL_MARKERS):
+            return False
+        return any(marker in message for marker in _RETRYABLE_MARKERS)
+
+    def _redact(self, message: str) -> str:
+        return message.replace(self._token, "***")
+
+    def _call(self, api: str, **params: Any) -> pd.DataFrame:
+        client = self._ensure_client()
+        for attempt in range(_MAX_ATTEMPTS):
+            self._throttle()
+            try:
+                frame = getattr(client, api)(**params)
+            except Exception as error:
+                last_attempt = attempt == _MAX_ATTEMPTS - 1
+                if last_attempt or not self._is_retryable(error):
+                    raise QuantError(
+                        f"tushare {api} failed: {self._redact(str(error))}"
+                    ) from error
+                self._backoff(attempt)
+                continue
+            return self._normalize_dates(frame)
+        raise QuantError(f"tushare {api} failed after {_MAX_ATTEMPTS} attempts")
+
+    def _backoff(self, attempt: int) -> None:
+        base = min(30.0, 0.5 * (2**attempt))
+        if math.isfinite(base):
+            self._sleep(base + self._rng.uniform(0.0, base * 0.25))
+
+    def _normalize_dates(self, frame: pd.DataFrame) -> pd.DataFrame:
+        if frame is None or frame.empty:
+            return frame if frame is not None else pd.DataFrame()
+        normalized = frame.copy()
+        for column in _DATE_COLUMNS:
+            if column in normalized.columns:
+                normalized[column] = normalized[column].map(_parse_date)
+        return normalized
+
+    def stock_basic(self) -> pd.DataFrame:
+        return self._call(
+            "stock_basic", list_status="L", fields=_FIELDS_STOCK_BASIC
+        )
+
+    def trade_calendar(self, start: date, end: date) -> pd.DataFrame:
+        return self._call(
+            "trade_cal",
+            exchange="SSE",
+            start_date=_format_date(start),
+            end_date=_format_date(end),
+            fields=_FIELDS_TRADE_CAL,
+        )
+
+    def name_changes(self) -> pd.DataFrame:
+        return self._call("namechange", fields=_FIELDS_NAMECHANGE)
+
+    def daily(self, trade_date: date) -> pd.DataFrame:
+        return self._call(
+            "daily", trade_date=_format_date(trade_date), fields=_FIELDS_DAILY
+        )
+
+    def adj_factor(self, trade_date: date) -> pd.DataFrame:
+        return self._call(
+            "adj_factor", trade_date=_format_date(trade_date), fields=_FIELDS_ADJ_FACTOR
+        )
+
+    def daily_basic(self, trade_date: date) -> pd.DataFrame:
+        return self._call(
+            "daily_basic",
+            trade_date=_format_date(trade_date),
+            fields=_FIELDS_DAILY_BASIC,
+        )
+
+    def stock_limits(self, trade_date: date) -> pd.DataFrame:
+        return self._call(
+            "stk_limit", trade_date=_format_date(trade_date), fields=_FIELDS_STK_LIMIT
+        )
+
+    def suspensions(self, trade_date: date) -> pd.DataFrame:
+        return self._call(
+            "suspend_d", trade_date=_format_date(trade_date), fields=_FIELDS_SUSPEND
+        )
+
+    def index_daily(self, ts_code: str, start: date, end: date) -> pd.DataFrame:
+        return self._call(
+            "index_daily",
+            ts_code=ts_code,
+            start_date=_format_date(start),
+            end_date=_format_date(end),
+            fields=_FIELDS_INDEX_DAILY,
+        )

@@ -1,0 +1,264 @@
+from __future__ import annotations
+
+from datetime import date
+
+import pandas as pd
+import pytest
+
+from core.quant.data.provider import MarketDataProvider
+from core.quant.data.tushare_provider import TushareProvider
+from core.quant.errors import QuantError
+
+
+class FakeTushareClient:
+    """Records API calls and returns configured frames or raises configured errors."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict[str, object]]] = []
+        self._frames: dict[str, list[pd.DataFrame]] = {}
+        self._errors: dict[str, list[Exception]] = {}
+
+    def configure_frames(self, api: str, *frames: pd.DataFrame) -> None:
+        self._frames[api] = list(frames)
+
+    def configure_errors(self, api: str, *errors: Exception) -> None:
+        self._errors[api] = list(errors)
+
+    def call_count(self, api: str) -> int:
+        return sum(1 for name, _ in self.calls if name == api)
+
+    def __getattr__(self, api: str) -> object:
+        if api.startswith("_"):
+            raise AttributeError(api)
+
+        def _call(**kwargs: object) -> pd.DataFrame:
+            self.calls.append((api, dict(kwargs)))
+            errors = self._errors.get(api)
+            if errors:
+                raise errors.pop(0)
+            frames = self._frames.get(api)
+            if frames:
+                return frames.pop(0).copy()
+            return pd.DataFrame()
+
+        return _call
+
+
+def make_provider(
+    client: FakeTushareClient,
+    token: str = "TEST-TOKEN-123",
+    calls_per_minute: float = 10_000_000,
+    clock=None,
+    sleep=None,
+) -> TushareProvider:
+    return TushareProvider(
+        token=token,
+        calls_per_minute=calls_per_minute,
+        client=client,
+        clock=clock,
+        sleep=sleep if sleep is not None else lambda _seconds: None,
+    )
+
+
+def test_protocol_exists() -> None:
+    assert callable(MarketDataProvider.stock_basic)
+    for method_name in (
+        "trade_calendar",
+        "name_changes",
+        "daily",
+        "adj_factor",
+        "daily_basic",
+        "stock_limits",
+        "suspensions",
+        "index_daily",
+    ):
+        assert callable(getattr(MarketDataProvider, method_name))
+
+
+def test_missing_token_raises_quant_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("TUSHARE_TOKEN", raising=False)
+    with pytest.raises(QuantError, match="(?i)token"):
+        TushareProvider(token=None)
+    with pytest.raises(QuantError, match="(?i)token"):
+        TushareProvider(token="")
+
+
+def test_token_falls_back_to_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TUSHARE_TOKEN", "ENV-TOKEN-456")
+    provider = TushareProvider(token=None)
+    assert provider.token == "ENV-TOKEN-456"
+
+
+def test_each_method_calls_expected_endpoint_and_params() -> None:
+    client = FakeTushareClient()
+    provider = make_provider(client)
+
+    provider.stock_basic()
+    provider.trade_calendar(date(2026, 1, 5), date(2026, 1, 16))
+    provider.name_changes()
+    provider.daily(date(2026, 1, 6))
+    provider.adj_factor(date(2026, 1, 6))
+    provider.daily_basic(date(2026, 1, 6))
+    provider.stock_limits(date(2026, 1, 6))
+    provider.suspensions(date(2026, 1, 6))
+    provider.index_daily("000300.SH", date(2026, 1, 5), date(2026, 1, 16))
+
+    calls = dict(client.calls)
+
+    assert calls["stock_basic"]["list_status"] == "L"
+    assert "ts_code" in calls["stock_basic"]["fields"]
+    assert "market" in calls["stock_basic"]["fields"]
+
+    assert calls["trade_cal"]["exchange"] == "SSE"
+    assert calls["trade_cal"]["start_date"] == "20260105"
+    assert calls["trade_cal"]["end_date"] == "20260116"
+    assert "cal_date" in calls["trade_cal"]["fields"]
+    assert "pretrade_date" in calls["trade_cal"]["fields"]
+
+    assert "ts_code" in calls["namechange"]["fields"]
+    assert "start_date" in calls["namechange"]["fields"]
+    assert "change_reason" in calls["namechange"]["fields"]
+
+    assert calls["daily"]["trade_date"] == "20260106"
+    assert "vol" in calls["daily"]["fields"]
+    assert "amount" in calls["daily"]["fields"]
+
+    assert calls["adj_factor"]["trade_date"] == "20260106"
+    assert "adj_factor" in calls["adj_factor"]["fields"]
+
+    assert calls["daily_basic"]["trade_date"] == "20260106"
+    assert "volume_ratio" in calls["daily_basic"]["fields"]
+    assert "limit_status" in calls["daily_basic"]["fields"]
+
+    assert calls["stk_limit"]["trade_date"] == "20260106"
+    assert "up_limit" in calls["stk_limit"]["fields"]
+    assert "down_limit" in calls["stk_limit"]["fields"]
+
+    assert calls["suspend_d"]["trade_date"] == "20260106"
+    assert "suspend_type" in calls["suspend_d"]["fields"]
+
+    assert calls["index_daily"]["ts_code"] == "000300.SH"
+    assert calls["index_daily"]["start_date"] == "20260105"
+    assert calls["index_daily"]["end_date"] == "20260116"
+
+
+def test_date_columns_are_converted_to_date_type() -> None:
+    client = FakeTushareClient()
+    client.configure_frames(
+        "daily",
+        pd.DataFrame(
+            {
+                "ts_code": ["600000.SH"],
+                "trade_date": ["20260106"],
+                "open": [10.0],
+                "high": [10.5],
+                "low": [9.8],
+                "close": [10.2],
+                "pre_close": [10.0],
+                "vol": [1000.0],
+                "amount": [10200.0],
+            }
+        ),
+    )
+    client.configure_frames(
+        "stock_basic",
+        pd.DataFrame(
+            {
+                "ts_code": ["600000.SH"],
+                "list_date": ["19991110"],
+                "list_status": ["L"],
+            }
+        ),
+    )
+    provider = make_provider(client)
+
+    daily = provider.daily(date(2026, 1, 6))
+    assert isinstance(daily["trade_date"].iloc[0], date)
+    assert daily["trade_date"].iloc[0] == date(2026, 1, 6)
+
+    basic = provider.stock_basic()
+    assert isinstance(basic["list_date"].iloc[0], date)
+    assert basic["list_date"].iloc[0] == date(1999, 11, 10)
+
+
+def test_retries_transient_errors_then_succeeds() -> None:
+    client = FakeTushareClient()
+    client.configure_errors(
+        "daily", TimeoutError("read timed out"), Exception("抱歉，您每分钟最多访问该接口5次")
+    )
+    client.configure_frames("daily", pd.DataFrame({"ts_code": ["600000.SH"]}))
+    provider = make_provider(client)
+
+    frame = provider.daily(date(2026, 1, 6))
+
+    assert not frame.empty
+    assert client.call_count("daily") == 3
+
+
+def test_transient_errors_exhaust_retries() -> None:
+    client = FakeTushareClient()
+    client.configure_errors(
+        "daily",
+        TimeoutError("read timed out"),
+        TimeoutError("read timed out"),
+        TimeoutError("read timed out"),
+        TimeoutError("read timed out"),
+        TimeoutError("read timed out"),
+    )
+    provider = make_provider(client)
+
+    with pytest.raises(QuantError):
+        provider.daily(date(2026, 1, 6))
+
+    assert client.call_count("daily") == 5
+
+
+def test_permission_error_fails_without_retry() -> None:
+    client = FakeTushareClient()
+    client.configure_errors("daily", Exception("抱歉，您没有访问该接口的权限"))
+    provider = make_provider(client)
+
+    with pytest.raises(QuantError) as exc_info:
+        provider.daily(date(2026, 1, 6))
+
+    assert client.call_count("daily") == 1
+    assert "daily" in str(exc_info.value)
+
+
+def test_param_error_fails_without_retry() -> None:
+    client = FakeTushareClient()
+    client.configure_errors("daily", Exception("日期参数不能为空"))
+    provider = make_provider(client)
+
+    with pytest.raises(QuantError):
+        provider.daily(date(2026, 1, 6))
+
+    assert client.call_count("daily") == 1
+
+
+def test_error_message_never_contains_token() -> None:
+    client = FakeTushareClient()
+    client.configure_errors("daily", Exception("auth failed for TEST-TOKEN-123"))
+    provider = make_provider(client, token="TEST-TOKEN-123")
+
+    with pytest.raises(QuantError) as exc_info:
+        provider.daily(date(2026, 1, 6))
+
+    assert "TEST-TOKEN-123" not in str(exc_info.value)
+
+
+def test_throttle_sleeps_between_calls() -> None:
+    client = FakeTushareClient()
+    sleep_durations: list[float] = []
+    provider = make_provider(
+        client,
+        calls_per_minute=60,
+        clock=lambda: 1000.0,
+        sleep=sleep_durations.append,
+    )
+
+    provider.stock_basic()
+    provider.stock_basic()
+
+    assert len(sleep_durations) == 1
+    assert sleep_durations[0] == pytest.approx(1.0)
