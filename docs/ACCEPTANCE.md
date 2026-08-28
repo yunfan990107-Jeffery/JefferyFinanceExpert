@@ -59,7 +59,28 @@
 - [ ] 结论是研究判断+条件，**非买卖指令**
 - [ ] 已存入飞书 → 贴链接
 
-## 3. 自验收报告（写进完成记录，必填）
+## 3. Tushare 量化回测平台验收（Q0-Q7）
+
+```powershell
+pytest tests/quant -q
+pytest -q
+python -m core.quant.cli data init
+python -m core.quant.cli data backfill --start 20100101
+python -m core.quant.cli data audit --start 20260821 --end 20260827
+python -m core.quant.cli backtest run --strategy config/quant/strategies/zg_combo_v1.json --start 20260821 --end 20260827
+pytest tests/quant/test_performance.py -q -s
+pytest tests/quant/test_tushare_smoke.py -q -m tushare_live
+git diff --check
+```
+
+- [ ] `tests/quant` 全绿（含 Q0 契约、Q1 数据、Q2 因子黄金样本与截断不变性、Q3 策略、Q4 撮合、Q5 分析、Q6 集成）
+- [ ] 性能基准：200 股 × 5 年 × 三组因子 < 60 秒、峰值内存 < 2 GB
+- [ ] 真实 Tushare smoke：本机存在 `TUSHARE_TOKEN` 时 5 个交易日窗口通过；无 Token 时 skip
+- [ ] 相同策略与数据重复回测：trade ledger / equity curve / metrics 哈希一致
+- [ ] 报告首页展示四项限制：幸存者偏差、历史 ST 名称近似、日线保守成交模型、费用参数
+- [ ] 不包含自动下单或券商交易能力；Token 与 DuckDB 均未进入 Git
+
+## 4. 自验收报告（写进完成记录，必填）
 对该任务的验收清单逐条给出：
 
 ```markdown

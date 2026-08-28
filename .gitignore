@@ -6,7 +6,12 @@
 cache/
 *.sqlite
 *.db
-data/
+/data/
+
+# 量化回测：本地可再生数据库与运行产物
+*.duckdb
+*.duckdb.wal
+data/quant/
 
 # Python
 __pycache__/

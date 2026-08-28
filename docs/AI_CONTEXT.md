@@ -10,13 +10,16 @@ web/src/                         Vite + React 18 模块化 SPA
   components/KlineChart.jsx      Lightweight Charts K 线
   components/research/           黄白线、砖型图、三周期研报与买卖计划
 api/main.py                      FastAPI 薄接口、后台任务和状态查询
+api/quant.py                     量化回测独立 Router（挂载于 main）
 core/research_snapshot.py        不可变事实快照、来源冲突和严格质量门槛
 core/research_zg.py              权威 Z 哥图表序列与结构化信号
 core/research_analyzers.py       四路并行专业分析器
 core/research_decision.py        动态权重、价格/仓位规则与风险否决
 core/research_service.py         快照 → 门槛 → 指标 → 分析 → 决策 → 持久化
 core/research_store.py           SQLite 任务、版本、有效期和失效生命周期
+core/quant/                      量化回测平台（data/factors/strategy/engine/analytics）
 data/market_data.sqlite          本地行情、持仓、信号与研报（不入 Git）
+data/quant/quant.duckdb          量化原始行情与实验仓库（不入 Git）
 ```
 
 ## 个股分析契约
@@ -35,7 +38,21 @@ GET  /api/research/ai/jobs/{job_id}
 GET  /api/research/ai/{code}/current
 GET  /api/research/ai/{code}/history
 GET  /api/zg/{code}
+POST /api/quant/backtests
+GET  /api/quant/backtests/{run_id}
+GET  /api/quant/backtests/{run_id}/report
+POST /api/quant/optimizations/stocks/{ts_code}
+GET  /api/quant/optimizations/{run_id}
+GET  /api/quant/data/status
 ```
+
+## 量化回测平台（Tushare）
+
+- **数据源**：Tushare Pro 是唯一外部金融数据源（2000 积分账户）；Token 只从环境变量 `TUSHARE_TOKEN` 读取，绝不进入源码、日志、报告或 Git。回测链路不调用任何大模型，全部由确定性代码执行。
+- **数据位置**：原始行情、同步批次、实验结果统一存 `data/quant/quant.duckdb`（单写者；同步写库时不要启动回测）；运行产物报告在 `data/quant/runs/`。开发测试一律用临时 DuckDB，不碰生产库。
+- **CLI**：`python -m core.quant.cli data init|backfill|sync|audit`、`backtest run`、`optimize stock`、`experiment show`（stdout 输出 JSON，成功退出码 0、配置/质量错误 2、意外错误 1）。
+- **必须展示的四项限制**：股票池为当前上市样本（幸存者偏差）；历史 ST 由 `namechange` 名称近似；日线保守 next-open 成交模型；费用参数为模拟值。
+- **不包含**：自动下单、券商接口、分钟级数据、基于财报/新闻文本的因子。
 
 ## 本地启动与验证
 

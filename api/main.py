@@ -15,6 +15,8 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
+from api.quant import router as quant_router
+
 from core import data_fetcher, intel, calibration, portfolio
 from core.feishu_client import FeishuClient
 from core.config import config
@@ -33,6 +35,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+app.include_router(quant_router)
 
 _market_db = Path(__file__).resolve().parent.parent / "data" / "market_data.sqlite"
 research_store = ResearchStore(_market_db)
