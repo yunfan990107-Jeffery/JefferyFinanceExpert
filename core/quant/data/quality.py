@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import math
 from typing import Any
 
@@ -12,6 +13,16 @@ from core.quant.errors import DataQualityError
 
 BLOCKER = "blocker"
 WARNING = "warning"
+
+#: 数据修订白名单（设计书 §5.5）：已知的 Tushare 源数据问题按
+#: ``(ts_code, trade_date_iso, rule_name)`` 豁免，不再阻断读取。
+#: 仅收录确认属于源数据错误、且不影响回测股票池（沪深主板）的记录。
+DATA_REVISION_WHITELIST: set[tuple[str, str, str]] = {
+    # 佳先股份 2020-07-27 才在北交所上市；Tushare 回填的新三板时期
+    # 数据 low > close（OHLC 非法），该股永远不在沪深主板回测池。
+    ("920489.BJ", "2014-06-18", "invalid_ohlc"),
+    ("920489.BJ", "2014-07-28", "invalid_ohlc"),
+}
 
 _PRICE_COLUMNS = ("open", "high", "low", "close")
 _NON_CRITICAL_BASIC_FIELDS = (
@@ -178,8 +189,47 @@ def check_daily_basic_coverage(
     return issues
 
 
+def _issue_date_iso(issue: dict[str, Any]) -> str:
+    value = issue.get("trade_date")
+    if isinstance(value, dt.datetime):
+        # pandas Timestamp 的 isoformat 会带 T00:00:00，只取日期部分。
+        return value.date().isoformat()
+    if isinstance(value, dt.date):
+        return value.isoformat()
+    return str(value)[:10]
+
+
+def is_whitelisted(
+    ts_code: str, trade_date: Any, rule_name: str
+) -> bool:
+    """Whether a source-data issue is on the data revision whitelist."""
+    if hasattr(trade_date, "isoformat"):
+        trade_date = trade_date.isoformat()
+    return (ts_code, str(trade_date), rule_name) in DATA_REVISION_WHITELIST
+
+
+def filter_whitelisted(issues: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop issues that are documented data-revision whitelist entries."""
+    return [
+        issue
+        for issue in issues
+        if not is_whitelisted(
+            str(issue.get("ts_code")), _issue_date_iso(issue), str(issue.get("rule_name"))
+        )
+    ]
+
+
 def blocking_issues(issues: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [issue for issue in issues if issue.get("severity") == BLOCKER]
+    return [
+        issue
+        for issue in issues
+        if issue.get("severity") == BLOCKER
+        and not is_whitelisted(
+            str(issue.get("ts_code")),
+            _issue_date_iso(issue),
+            str(issue.get("rule_name")),
+        )
+    ]
 
 
 def assert_no_blockers(issues: list[dict[str, Any]]) -> None:

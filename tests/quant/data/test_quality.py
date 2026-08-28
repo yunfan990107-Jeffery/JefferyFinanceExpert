@@ -6,11 +6,13 @@ import pandas as pd
 import pytest
 
 from core.quant.data.quality import (
+    DATA_REVISION_WHITELIST,
     assert_no_blockers,
     blocking_issues,
     check_adjustment_coverage,
     check_daily_basic_coverage,
     check_daily_frame,
+    is_whitelisted,
 )
 from core.quant.errors import DataQualityError
 
@@ -116,6 +118,45 @@ def test_assert_no_blockers_raises_data_quality_error() -> None:
     assert "negative_volume" in message
     assert "600000.SH" in message
     assert "20260106" in message
+
+
+def test_whitelist_marks_known_source_errors() -> None:
+    assert ("920489.BJ", "2014-06-18", "invalid_ohlc") in DATA_REVISION_WHITELIST
+    assert is_whitelisted("920489.BJ", date(2014, 6, 18), "invalid_ohlc")
+    assert not is_whitelisted("600000.SH", date(2014, 6, 18), "invalid_ohlc")
+    assert not is_whitelisted("920489.BJ", date(2014, 6, 19), "invalid_ohlc")
+
+
+def test_whitelisted_issues_do_not_block(tmp_path) -> None:
+    from core.quant.data.repository import QuantRepository
+
+    repo = QuantRepository(tmp_path / "quant.duckdb")
+    repo.initialize()
+    # 920489.BJ 的已知源错误（白名单内），日期必须与白名单条目一致。
+    repo.upsert_frame(
+        "raw_daily",
+        _daily_frame(
+            ts_code="920489.BJ",
+            trade_date=date(2014, 6, 18),
+            low=10.88,
+            close=10.81,
+        ),
+    )
+    repo.upsert_frame(
+        "raw_adj_factor",
+        pd.DataFrame(
+            [
+                {
+                    "ts_code": "920489.BJ",
+                    "trade_date": date(2014, 6, 18),
+                    "adj_factor": 1.0,
+                }
+            ]
+        ),
+    )
+
+    bars = repo.load_standard_bars(date(2014, 6, 1), date(2014, 6, 30))
+    assert len(bars) == 1
 
 
 def test_blockers_prevent_standard_bar_loading(tmp_path) -> None:
