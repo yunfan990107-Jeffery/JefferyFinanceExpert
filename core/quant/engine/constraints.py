@@ -37,6 +37,7 @@ def check_tradability(
     persistent: bool = False,
     quantity: int = 0,
     lot_size: int = 100,
+    price_field: str = "open",
 ) -> RejectReason | None:
     """订单对单日行情的可交易性检查（不含现金/持仓充足性，那由撮合器判断）。"""
     if quantity <= 0 or quantity % lot_size != 0:
@@ -49,17 +50,18 @@ def check_tradability(
     if quality is not None:
         return quality
 
-    open_price = float(bar["open"])
+    limit_price_field = "close" if price_field.endswith("close") else "open"
+    reference_price = float(bar[limit_price_field])
     if side == OrderSide.BUY:
         up_limit = float(bar["up_limit"])
-        if open_price >= up_limit * (1.0 - _PRICE_EPS):
+        if reference_price >= up_limit * (1.0 - _PRICE_EPS):
             return RejectReason.LIMIT_LOCKED
         # 普通入场订单要求当日可入场资质；风险退出卖出不受限。
         if not persistent and not bool(bar.get("is_entry_eligible", False)):
             return RejectReason.UNIVERSE_INELIGIBLE
     else:
         down_limit = float(bar["down_limit"])
-        if open_price <= down_limit * (1.0 + _PRICE_EPS):
+        if reference_price <= down_limit * (1.0 + _PRICE_EPS):
             return RejectReason.LIMIT_LOCKED
     return None
 

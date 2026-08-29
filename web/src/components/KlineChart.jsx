@@ -10,8 +10,10 @@ export default function KlineChart({
   height = 700,
   subIndicator = 'macd',
   maMode = 'ma',
+  maPeriods = MA_PERIODS,
   zgSeries = null,
   showZgLines = false,
+  onVisibleRangeChange,
 }) {
   const containerRef = useRef(null);
 
@@ -44,10 +46,9 @@ export default function KlineChart({
       priceLineVisible: false,
     }).setData(cd);
 
-    // Moving averages remain available to legacy callers. Z Ge lines are only
-    // drawn from the backend's canonical series; never approximate them here.
+    // Moving averages / Z哥黄白线
     if (maMode === 'ma') {
-      MA_PERIODS.forEach(p => {
+      maPeriods.forEach(p => {
         const maVals = [];
         for (let i = p - 1; i < data.length; i++) {
           let sum = 0;
@@ -56,17 +57,39 @@ export default function KlineChart({
         }
         if (maVals.length) {
           const s = mainChart.addLineSeries({ color: MA_COLORS[p], lineWidth: 2, lastValueVisible: false, priceLineVisible: false });
-          s.applyOptions({ lineStyle: 0, priceLineVisible: false });
           s.setData(maVals);
         }
       });
-    }
-    if (showZgLines && zgSeries) {
-      const usable = points => (points || []).filter(point => Number.isFinite(Number(point.value)));
+    } else if (maMode === 'zg') {
+      // 白线 = EMA(EMA(close, 10), 10)
+      const alpha = 2 / 11;  // span=10
+      const whiteVals = [];
+      let ema1 = data[0].close;
+      let ema2 = ema1;
+      for (let i = 0; i < data.length; i++) {
+        if (i > 0) {
+          ema1 = data[i].close * alpha + ema1 * (1 - alpha);
+          ema2 = ema1 * alpha + ema2 * (1 - alpha);
+        }
+        whiteVals.push({ time: data[i].date, value: ema2 });
+      }
+      // 黄线 = (MA14 + MA28 + MA57 + MA114) / 4
+      const yPeriods = [14, 28, 57, 114];
+      const yellowVals = [];
+      for (let i = 0; i < data.length; i++) {
+        let sumMA = 0;
+        for (const p of yPeriods) {
+          const start = Math.max(0, i - p + 1);
+          let s = 0;
+          for (let j = start; j <= i; j++) s += data[j].close;
+          sumMA += s / (i - start + 1);  // min_periods=1
+        }
+        yellowVals.push({ time: data[i].date, value: sumMA / 4 });
+      }
       const white = mainChart.addLineSeries({ color: '#CBD5E1', lineWidth: 2, lastValueVisible: false, priceLineVisible: false });
-      white.setData(usable(zgSeries.white_line));
+      white.setData(whiteVals);
       const yellow = mainChart.addLineSeries({ color: '#F59E0B', lineWidth: 2, lastValueVisible: false, priceLineVisible: false });
-      yellow.setData(usable(zgSeries.yellow_line));
+      yellow.setData(yellowVals);
     }
 
     // Volume sub-chart
@@ -104,6 +127,11 @@ export default function KlineChart({
       if (range) subChart.timeScale().setVisibleRange(range);
     });
 
+    const notifyVisibleRangeChange = range => {
+      if (range) onVisibleRangeChange?.(range);
+    };
+    mainChart.timeScale().subscribeVisibleTimeRangeChange(notifyVisibleRangeChange);
+
     const subData = subIndicator === 'macd' ? calcMACD(data) : calcKDJ(data);
     if (subIndicator === 'macd' && subData) {
       const s1 = subChart.addLineSeries({ color: '#3B82F6', lineWidth: 1 }); s1.applyOptions({ lineStyle: 0, priceLineVisible: false });
@@ -113,36 +141,41 @@ export default function KlineChart({
       subChart.addHistogramSeries({ priceScaleId: '', priceLineVisible: false }).setData(
         subData.macd.map((v, i) => v != null ? { time: data[i].date, value: v, color: v >= 0 ? 'rgba(239,68,68,0.6)' : 'rgba(16,185,129,0.6)' } : null).filter(Boolean));
     } else if (subIndicator === 'kdj' && subData) {
-      const s1 = subChart.addLineSeries({ color: '#3B82F6', lineWidth: 1 }); s1.applyOptions({ lineStyle: 0, priceLineVisible: false });
-      s1.setData(subData.k.map((v, i) => v != null ? { time: data[i].date, value: v } : null).filter(Boolean));
-      const s2 = subChart.addLineSeries({ color: '#F59E0B', lineWidth: 1 }); s2.applyOptions({ lineStyle: 0, priceLineVisible: false });
-      s2.setData(subData.d.map((v, i) => v != null ? { time: data[i].date, value: v } : null).filter(Boolean));
-      const s3 = subChart.addLineSeries({ color: '#8B5CF6', lineWidth: 1 }); s3.applyOptions({ lineStyle: 0, priceLineVisible: false });
-      s3.setData(subData.j.map((v, i) => v != null ? { time: data[i].date, value: v } : null).filter(Boolean));
+      const sj = subChart.addLineSeries({ color: '#8B5CF6', lineWidth: 2, priceLineVisible: false });
+      sj.setData(subData.j.map((v, i) => v != null ? { time: data[i].date, value: v } : null).filter(Boolean));
+      // 超买超卖参考线
+      const ref100 = subChart.addLineSeries({ color: 'rgba(239,68,68,0.25)', lineWidth: 1, lineStyle: 2, priceLineVisible: false });
+      ref100.setData(data.map(d => ({ time: d.date, value: 100 })));
+      const ref0 = subChart.addLineSeries({ color: 'rgba(16,185,129,0.25)', lineWidth: 1, lineStyle: 2, priceLineVisible: false });
+      ref0.setData(data.map(d => ({ time: d.date, value: 0 })));
     }
 
     mainChart.timeScale().fitContent();
+    notifyVisibleRangeChange(mainChart.timeScale().getVisibleRange());
 
-    return () => { containerRef.current && (containerRef.current.innerHTML = ''); };
-  }, [data, height, subIndicator, maMode, zgSeries, showZgLines]);
+    return () => {
+      mainChart.timeScale().unsubscribeVisibleTimeRangeChange(notifyVisibleRangeChange);
+      containerRef.current && (containerRef.current.innerHTML = '');
+    };
+  }, [data, height, subIndicator, maMode, maPeriods, zgSeries, showZgLines, onVisibleRangeChange]);
 
   return (
     <div>
       <div ref={containerRef} />
       <div style={{ display: 'flex', gap: 16, marginTop: 6, fontSize: 11, fontFamily: 'var(--font-mono)' }}>
-        {maMode === 'ma' && !showZgLines ? MA_PERIODS.map(p => (
+        {maMode === 'ma' ? maPeriods.map(p => (
           <span key={p} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
             <span style={{ width: 16, height: 2, background: MA_COLORS[p], display: 'inline-block' }} />
             <span style={{ color: 'var(--muted)' }}>MA{p}</span>
           </span>
-        )) : showZgLines && zgSeries ? (
+        )) : maMode === 'zg' ? (
           <>
             <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-              <span style={{ width: 16, height: 2, background: '#E5E7EB', display: 'inline-block' }} />
+              <span style={{ width: 16, height: 2, background: '#CBD5E1', display: 'inline-block' }} />
               <span style={{ color: 'var(--muted)' }}>白线</span>
             </span>
             <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-              <span style={{ width: 16, height: 2, background: '#FCD34D', display: 'inline-block' }} />
+              <span style={{ width: 16, height: 2, background: '#F59E0B', display: 'inline-block' }} />
               <span style={{ color: 'var(--muted)' }}>黄线</span>
             </span>
           </>

@@ -1,0 +1,11 @@
+{
+  "strategy_id": "zg_brick_ultrashort_v2",
+  "version": "2.0.0",
+  "universe": "current_mainboard_non_st",
+  "factors": [{"name": "zg.brick.v1", "version": "1.0.0", "params": {}}],
+  "entry": {"field": "zg.brick.v1.strong_entry_signal", "op": "eq", "value": true},
+  "ranking": {"field": "entry_score", "direction": "desc"},
+  "exit_profile": "zg_brick_ultrashort_v2",
+  "portfolio": {"max_positions": 10, "target_weight": 0.1},
+  "execution": {"signal_at": "close", "fill_at": "same_close"}
+}

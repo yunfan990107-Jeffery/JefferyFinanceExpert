@@ -15,13 +15,21 @@ ComparisonOp = Literal["eq", "ne", "gt", "gte", "lt", "lte"]
 
 #: v1 支持的信号/成交时点（设计书 §8：close 出信号、next_open 撮合）。
 SIGNAL_AT_VALUES = ("close",)
-FILL_AT_VALUES = ("next_open",)
+FILL_AT_VALUES = ("next_open", "same_close")
 
 #: v1 已知股票池标识（由数据层 Q1 构建，策略只引用）。
 KNOWN_UNIVERSES = ("current_mainboard_non_st",)
 
 #: v1 已知退出策略（规则实现属于撮合引擎 Q4，此处只做引用校验）。
-KNOWN_EXIT_PROFILES = ("trend_risk_v1", "brick_reversal_v1", "ma5_failure_v1")
+KNOWN_EXIT_PROFILES = (
+    "trend_risk_v1",
+    "brick_reversal_v1",
+    "ma5_failure_v1",
+    "zg_swing_v1",
+    "zg_brick_v1",
+    "zg_standard_v2",
+    "zg_brick_ultrashort_v2",
+)
 
 
 class FactorRef(BaseModel):

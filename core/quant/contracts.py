@@ -88,6 +88,8 @@ class OrderRequest:
     target_date: date
     quantity: int
     persistent: bool = False
+    reason: str | None = None
+    price_field: str = "open"
 
 
 @dataclass(frozen=True)
@@ -102,6 +104,7 @@ class Fill:
     stamp_duty: float
     transfer_fee: float
     slippage: float
+    reason: str | None = None
 
 
 @dataclass(frozen=True)

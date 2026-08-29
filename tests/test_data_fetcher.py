@@ -114,10 +114,11 @@ class TestKlineCache:
 
         database = tmp_path / "market.sqlite"
         connection = self._create_kline_database(database)
-        for day in range(1, 6):
+        recent_dates = [date.today() - timedelta(days=offset) for offset in range(4, -1, -1)]
+        for trading_day in recent_dates:
             connection.execute(
                 "INSERT INTO daily_k VALUES (?, ?, ?, ?, ?, ?, ?)",
-                ("600000", f"{date.today():%Y-%m}-{day:02d}", 9, 11, 8, 10, 100),
+                ("600000", trading_day.isoformat(), 9, 11, 8, 10, 100),
             )
         connection.commit()
         connection.close()

@@ -66,7 +66,6 @@ def test_brick_points_have_exact_canonical_fields(sample_frame):
 def test_all_signals_strictly_validate_and_json_round_trip(sample_frame):
     screener_results = {
         "B1": {"hit": True, "score": 5, "details": "5/6"},
-        "周线B1": {"hit": False, "score": 1, "details": "1/3"},
     }
 
     result = _module().build_zg_bundle(
@@ -79,7 +78,6 @@ def test_all_signals_strictly_validate_and_json_round_trip(sample_frame):
         "oamv",
         "trend",
         "B1",
-        "周线B1",
     }
     for payload in result["signals"]:
         signal = ZgSignal.model_validate(payload)
@@ -97,10 +95,9 @@ def test_screener_horizons_match_strategy_timeframes():
         "B1": "short",
         "红砖": "short",
         "B1宽松": "short",
-        "周线B1": "medium",
         "B2": "short",
-        "Tepu": "medium",
         "单针": "short",
+        "双上五": "short",
     }
 
 
@@ -411,7 +408,7 @@ def test_production_screeners_accept_shared_frame_without_loading(
 
 
 @pytest.mark.parametrize(
-    "name", ["B1", "红砖", "B1宽松", "周线B1", "B2", "Tepu", "单针"]
+    "name", ["B1", "红砖", "B1宽松", "B2", "单针", "双上五"]
 )
 def test_legacy_screener_call_still_loads_by_code(name, sample_frame, monkeypatch):
     from core import zg_screen
@@ -468,6 +465,16 @@ def test_legacy_kline_loader_does_not_require_amount(monkeypatch):
     assert frame is not None
     assert list(frame.columns) == ["date", "open", "high", "low", "close", "volume"]
     assert len(frame) == 60
+
+
+def test_prepare_zg_frame_preserves_valid_screening_columns(sample_frame):
+    sample_frame["pct_chg"] = np.linspace(-1.0, 2.0, len(sample_frame))
+    sample_frame["turnover"] = np.linspace(2.0, 8.0, len(sample_frame))
+
+    prepared = _module().prepare_zg_frame(sample_frame)
+
+    assert prepared["pct_chg"].tolist() == pytest.approx(sample_frame["pct_chg"])
+    assert prepared["turnover"].tolist() == pytest.approx(sample_frame["turnover"])
 
 
 def test_timezone_aware_dates_preserve_exchange_calendar_day(sample_frame):

@@ -5,6 +5,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+import core.quant.strategy.evaluator as evaluator_module
 from core.quant.errors import StrategyValidationError
 from core.quant.factors import scoring
 from core.quant.strategy.evaluator import (
@@ -96,6 +97,73 @@ class TestConditionTree:
 
 
 class TestSignalFrame:
+    def test_factor_cache_reuses_identical_input(
+        self, tmp_path, monkeypatch
+    ):
+        spec = parse_strategy(
+            {
+                "strategy_id": "cached",
+                "version": "1.0.0",
+                "universe": "current_mainboard_non_st",
+                "factors": [{"name": "price_volume.double_up_five.v1"}],
+                "entry": {
+                    "field": "price_volume.double_up_five.v1.hit",
+                    "op": "eq",
+                    "value": True,
+                },
+            }
+        )
+        bars = make_bars(
+            [8.0] * 5 + [9.0, 10.0, 10.0, 10.0, 10.0, 10.0],
+            [100.0] * 6 + [300.0] + [100.0] * 4,
+        )
+        original = evaluator_module.compute_factor
+        calls = 0
+
+        def counted(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(evaluator_module, "compute_factor", counted)
+
+        first = build_signal_frame(spec, bars, cache_dir=tmp_path)
+        second = build_signal_frame(spec, bars, cache_dir=tmp_path)
+
+        assert calls == 1
+        pd.testing.assert_frame_equal(first, second)
+        assert list(tmp_path.rglob("*.parquet"))
+
+    def test_factor_cache_invalidates_when_input_changes(
+        self, tmp_path, monkeypatch
+    ):
+        spec = parse_strategy(
+            {
+                "strategy_id": "cached",
+                "version": "1.0.0",
+                "universe": "current_mainboard_non_st",
+                "factors": [{"name": "price.ma", "params": {"period": 2}}],
+                "entry": {"field": "price.ma.ma", "op": "gt", "value": 0},
+            }
+        )
+        bars = make_bars([10.0, 11.0, 12.0])
+        changed = bars.copy()
+        changed.loc[changed.index[-1], "continuous_close"] = 13.0
+        original = evaluator_module.compute_factor
+        calls = 0
+
+        def counted(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(evaluator_module, "compute_factor", counted)
+
+        build_signal_frame(spec, bars, cache_dir=tmp_path)
+        build_signal_frame(spec, changed, cache_dir=tmp_path)
+
+        assert calls == 2
+
     def test_columns_prefixed_by_factor_ref(self):
         spec = parse_strategy(
             {
@@ -142,6 +210,36 @@ class TestSignalFrame:
         )
         pd.testing.assert_series_equal(
             frame["composite_score"], expected, check_names=False
+        )
+
+    def test_entry_score_is_mean_of_declared_factor_scores(self):
+        spec = parse_strategy(
+            {
+                "strategy_id": "selected-score",
+                "version": "1.0.0",
+                "universe": "current_mainboard_non_st",
+                "factors": [
+                    {"name": "zg.b1.v1"},
+                    {"name": "price_volume.double_up_five.v1"},
+                ],
+                "entry": {
+                    "field": "zg.b1.v1.strict_hit_4_of_4",
+                    "op": "eq",
+                    "value": True,
+                },
+                "ranking": {"field": "entry_score", "direction": "desc"},
+            }
+        )
+        frame = build_signal_frame(spec, random_walk_bars(9, 160))
+        expected = pd.concat(
+            [
+                frame["zg.b1.v1.score_0_100"],
+                frame["price_volume.double_up_five.v1.score_0_100"],
+            ],
+            axis=1,
+        ).mean(axis=1, skipna=False)
+        pd.testing.assert_series_equal(
+            frame["entry_score"], expected, check_names=False
         )
 
 

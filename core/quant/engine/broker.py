@@ -1,4 +1,4 @@
-"""日线撮合器：保守 next-open 模型。
+"""日线撮合器：支持次日开盘与信号日收盘模型。
 
 - 信号在 t 收盘生成，订单在 t+1 开盘按 ``open``（含滑点）撮合。
 - 停牌、涨跌停锁死、数据质量阻断、T+1、整手与现金/持仓充足性逐一检查。
@@ -44,11 +44,13 @@ class Broker:
             persistent=order.persistent,
             quantity=order.quantity,
             lot_size=self.cost_model.lot_size,
+            price_field=order.price_field,
         )
         if reason is not None:
             return OrderDecision(status=OrderStatus.REJECTED, reject_reason=reason)
 
-        fill_price = self.cost_model.fill_price(order.side, float(bar["open"]))
+        reference_price = float(bar[order.price_field])
+        fill_price = self.cost_model.fill_price(order.side, reference_price)
         costs = self.cost_model.costs(order.side, fill_price, order.quantity)
         notional = fill_price * order.quantity
 
@@ -75,7 +77,7 @@ class Broker:
                 )
 
         slippage_amount = round(
-            (fill_price - float(bar["open"])) * order.quantity, 2
+            (fill_price - reference_price) * order.quantity, 2
         )
         fill = Fill(
             order_id=order.order_id,
@@ -88,5 +90,6 @@ class Broker:
             stamp_duty=costs.stamp_duty,
             transfer_fee=costs.transfer_fee,
             slippage=slippage_amount,
+            reason=order.reason,
         )
         return OrderDecision(status=OrderStatus.FILLED, fill=fill)

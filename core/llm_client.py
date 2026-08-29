@@ -91,6 +91,7 @@ async def achat(
     max_tokens: int = 800,
     *,
     json_mode: bool = False,
+    thinking: str | None = None,
 ) -> str:
     """Run the compatible synchronous client without blocking the event loop."""
     return await asyncio.to_thread(
@@ -99,7 +100,7 @@ async def achat(
         user_prompt,
         max_tokens,
         json_mode=json_mode,
-        thinking=config.llm_thinking,
+        thinking=config.llm_thinking if thinking is None else thinking,
     )
 
 

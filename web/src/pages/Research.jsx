@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import KlineChart from '../components/KlineChart';
 import AiResearchReport from '../components/research/AiResearchReport';
 import BrickChart from '../components/research/BrickChart';
+import WatchToggleButton from '../components/WatchToggleButton';
 import '../components/research/research.css';
 import { apiFetch, apiRequest } from '../api';
 
@@ -192,6 +193,7 @@ export default function Research() {
         <button className="btn" type="button" disabled={loading} onClick={doResearch}>
           {loading ? '加载中…' : '查看个股'}
         </button>
+        {selectedCode && <WatchToggleButton code={selectedCode} name={stockInfo?.name} />}
       </div>
 
       {error && <div className="research-error" role="alert">{error}</div>}

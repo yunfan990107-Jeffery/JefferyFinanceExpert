@@ -21,7 +21,7 @@ def _bar(bars, day_index, ts_code="600000.SH"):
     return bars[(bars["ts_code"] == ts_code)].iloc[day_index]
 
 
-def _order(side=OrderSide.BUY, quantity=100, persistent=False):
+def _order(side=OrderSide.BUY, quantity=100, persistent=False, price_field="open"):
     return OrderRequest(
         order_id="o1",
         ts_code="600000.SH",
@@ -30,6 +30,7 @@ def _order(side=OrderSide.BUY, quantity=100, persistent=False):
         target_date=date(2024, 1, 3),
         quantity=quantity,
         persistent=persistent,
+        price_field=price_field,
     )
 
 
@@ -44,6 +45,25 @@ class TestBroker:
         decision = self.broker.execute(_order(), bar, self.portfolio)
         assert decision.status == OrderStatus.FILLED
         assert decision.fill.price == pytest.approx(float(bar["open"]))
+
+    def test_fill_at_close_price_when_requested(self):
+        bars = make_bars(["600000.SH"], 10)
+        bar = _bar(bars, 5)
+        decision = self.broker.execute(
+            _order(price_field="close"), bar, self.portfolio
+        )
+        assert decision.status == OrderStatus.FILLED
+        assert decision.fill.price == pytest.approx(float(bar["close"]))
+
+    def test_fill_at_continuous_close_uses_adjusted_price_basis(self):
+        bars = make_bars(["600000.SH"], 10)
+        bar = _bar(bars, 5).copy()
+        bar["continuous_close"] = float(bar["close"]) * 2.0
+        decision = self.broker.execute(
+            _order(price_field="continuous_close"), bar, self.portfolio
+        )
+        assert decision.status == OrderStatus.FILLED
+        assert decision.fill.price == pytest.approx(bar["continuous_close"])
 
     def test_missing_bar_rejected(self):
         decision = self.broker.execute(_order(), None, self.portfolio)

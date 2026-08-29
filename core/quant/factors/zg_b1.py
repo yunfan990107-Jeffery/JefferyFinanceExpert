@@ -1,4 +1,4 @@
-"""B1 v1 因子：5 个子项独立输出 + 4/5 兼容命中 + 连续分数。
+"""B1 v1 因子：严格 4/4、旧版 4/5 兼容命中与连续分数。
 
 兼容口径与 ``core/zg_screen.py::screen_B1`` 一致（黄金样本测试对齐）：
 - 白线高于黄线（双重 EMA10 vs MA14/28/57/114 均值）。
@@ -7,8 +7,8 @@
 - 近 ``spike_lookback`` 日内出现过当日量 / 30 日均量 >= ``spike_ratio``。
 - 收盘不低于前收（旧代码误称“阳线收盘”，本平台统一用后一个名称）。
 
-满足 ``compat_pass_required``（默认 4/5）为兼容命中；``score_0_100`` 是
-连续分数，两者不混用。
+严格信号只采用前四项且必须全部成立；第五项仅为旧策略兼容保留。
+``score_0_100`` 是连续分数，不与布尔信号混用。
 """
 from __future__ import annotations
 
@@ -79,6 +79,12 @@ def _compute_b1(bars: pd.DataFrame, params: Mapping[str, Any]) -> pd.DataFrame:
     for item in sub_items:
         passed_count = passed_count + item.fillna(False).astype("int64")
     compat_hit = _boolean(passed_count >= compat_pass_required)
+    strict_hit = _boolean(
+        white_above_yellow.fillna(False)
+        & j_below.fillna(False)
+        & close_above_yellow.fillna(False)
+        & volume_spike.fillna(False)
+    )
 
     score = scoring.b1_score(
         max_volume_ratio_30d_in_5d=max_ratio_in_window,
@@ -101,6 +107,7 @@ def _compute_b1(bars: pd.DataFrame, params: Mapping[str, Any]) -> pd.DataFrame:
             "close_not_below_previous_close": close_not_below,
             "passed_count": passed_count,
             "compat_hit_4_of_5": compat_hit,
+            "strict_hit_4_of_4": strict_hit,
             "score_0_100": score.astype(float),
         },
         index=bars.index,
@@ -110,7 +117,7 @@ def _compute_b1(bars: pd.DataFrame, params: Mapping[str, Any]) -> pd.DataFrame:
 B1_V1 = FactorDefinition(
     name="zg.b1",
     version="1.0.0",
-    description="B1 战法 v1：双线、J 超卖、价在黄线上、近 5 日倍量、收盘不破前收，4/5 兼容命中 + 连续分数",
+    description="B1 战法 v1：严格四项全满足，同时保留旧五项 4/5 兼容命中",
     params=(
         FactorParam("j_threshold", 16.0, "number", "J 值超卖阈值"),
         FactorParam("spike_lookback", 5, "int", "倍量回看天数"),
@@ -131,6 +138,7 @@ B1_V1 = FactorDefinition(
         FactorOutputColumn("close_not_below_previous_close", "bool", "warmup"),
         FactorOutputColumn("passed_count", "int", "never"),
         FactorOutputColumn("compat_hit_4_of_5", "bool", "warmup"),
+        FactorOutputColumn("strict_hit_4_of_4", "bool", "warmup"),
         FactorOutputColumn("score_0_100", "float", "warmup"),
     ),
     compute=_compute_b1,

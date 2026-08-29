@@ -9,6 +9,10 @@ import News from './pages/News';
 import Record from './pages/Record';
 import Review from './pages/Review';
 import Calibration from './pages/Calibration';
+import QuantOverview from './pages/quant/QuantOverview';
+import QuantBacktest from './pages/quant/QuantBacktest';
+import QuantScreener from './pages/quant/QuantScreener';
+import QuantStockCompare from './pages/quant/QuantStockCompare';
 
 export default function App() {
   const [activePage, setActivePage] = useState('dashboard');
@@ -23,6 +27,10 @@ export default function App() {
       case 'portfolio': return <Portfolio />;
       case 'screen': return <Screen />;
       case 'calibration': return <Calibration />;
+      case 'quant-overview': return <QuantOverview onNavigate={setActivePage} />;
+      case 'quant-backtest': return <QuantBacktest />;
+      case 'quant-screen': return <QuantScreener />;
+      case 'quant-stock': return <QuantStockCompare />;
       default: return <Dashboard onNavigate={setActivePage} />;
     }
   };

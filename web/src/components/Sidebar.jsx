@@ -9,6 +9,10 @@ const Icons = {
   portfolio: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="2" y="7" width="20" height="14" rx="2" ry="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg>,
   calibration: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 20V10"/><path d="M18 20V4"/><path d="M6 20v-4"/></svg>,
   screen: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/></svg>,
+  quantOverview: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 19V9"/><path d="M10 19V5"/><path d="M16 19v-7"/><path d="M22 19V3"/></svg>,
+  quantBacktest: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><polyline points="3 17 9 11 13 15 21 7"/><polyline points="14 7 21 7 21 14"/></svg>,
+  quantScreen: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/><path d="M8 11h6M11 8v6"/></svg>,
+  quantStock: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 20V10M10 20V4M16 20v-8M22 20V7"/><path d="m3 8 6-5 7 6 6-4"/></svg>,
 };
 
 const NAV_ITEMS = [
@@ -20,6 +24,10 @@ const NAV_ITEMS = [
   { id: 'portfolio', label: '持仓看板', icon: 'portfolio', section: '操作' },
   { id: 'screen', label: '选股', icon: 'screen', section: '操作' },
   { id: 'calibration', label: '校准报告', icon: 'calibration', section: '提升' },
+  { id: 'quant-overview', label: '系统概览', icon: 'quantOverview', section: '量化交易系统' },
+  { id: 'quant-backtest', label: '策略回测', icon: 'quantBacktest', section: '量化交易系统' },
+  { id: 'quant-screen', label: '策略选股', icon: 'quantScreen', section: '量化交易系统' },
+  { id: 'quant-stock', label: '单股对比', icon: 'quantStock', section: '量化交易系统' },
 ];
 
 export default function Sidebar({ activePage, onNavigate }) {

@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 import argparse
+import math
 import sqlite3
 import sys
 import time
@@ -50,13 +51,30 @@ def _latest_date(conn: sqlite3.Connection) -> str:
     return row[0] if row and row[0] else "2000-01-01"
 
 
+# 指数代码集合：不能被当作个股处理
+_INDEX_CODES = {code for code, _ in INDICES}
+
 def _all_stock_codes(conn: sqlite3.Connection) -> list[tuple[str, int]]:
-    """返回所有个股代码及市场（排除399开头的指数）。"""
+    """返回所有个股代码及市场（排除指数代码）。"""
     rows = conn.execute(
         "SELECT DISTINCT code FROM daily_k WHERE code NOT GLOB '399*' ORDER BY code"
     ).fetchall()
+    fund_codes = {
+        row[0]
+        for row in conn.execute(
+            "SELECT DISTINCT code FROM portfolio_positions WHERE type='基金' AND code!=''"
+        ).fetchall()
+    }
+    listed_codes = {
+        str(row[0]).removeprefix("sh").removeprefix("sz").removeprefix("bj")
+        for row in conn.execute("SELECT code FROM stock_list").fetchall()
+    }
     result = []
     for (code,) in rows:
+        if code in _INDEX_CODES:
+            continue  # 跳过指数代码（000001=上证≠平安银行）
+        if code in fund_codes and code not in listed_codes:
+            continue
         market = 1 if code.startswith(("5", "6", "68")) else 0
         result.append((code, market))
     return result
@@ -75,22 +93,64 @@ def _tdx_connect() -> TdxHq_API:
     return _tdx_pool.api
 
 
+def _is_valid_stock_bar(bar: dict) -> bool:
+    """Reject pre-open TDX placeholder bars and malformed quote data."""
+    prices = [bar.get(key) for key in ("open", "high", "low", "close")]
+    volume = bar.get("vol", 0)
+    amount = bar.get("amount", 0)
+    numbers = [*prices, volume, amount]
+    try:
+        numbers = [float(value) for value in numbers]
+    except (TypeError, ValueError):
+        return False
+    if not all(math.isfinite(value) for value in numbers):
+        return False
+    return all(price > 0 for price in numbers[:4]) and numbers[4] >= 1 and numbers[5] >= 1
+
+
 def _download_one_stock(code: str, market: int, days: int) -> list[tuple]:
-    """下载单只股票最近 days 条 K 线，返回 [(code, date, open, high, low, close, vol, amount), ...]"""
+    """下载近期 K 线，并补齐涨跌幅与基于流通股本的换手率。"""
     api = _tdx_connect()
     try:
-        bars = api.get_security_bars(9, market, code, 0, days + 1)
+        bars = api.get_security_bars(9, market, code, 0, max(days + 1, 11))
     except Exception:
         return []
     if not bars:
         return []
+    try:
+        finance = api.get_finance_info(market, code) or {}
+        float_shares = float(finance.get("liutongguben", 0) or 0)
+    except (AttributeError, TypeError, ValueError):
+        float_shares = 0.0
     result = []
+    previous_close = None
     for b in bars:
-        if b["year"] < 2024:
+        if b["year"] < 2024 or not _is_valid_stock_bar(b):
             continue
         d = f"{b['year']}-{b['month']:02d}-{b['day']:02d}"
-        result.append((code, d, float(b["open"]), float(b["high"]), float(b["low"]),
-                       float(b["close"]), float(b.get("vol", 0)), float(b.get("amount", 0))))
+        close = float(b["close"])
+        volume = float(b.get("vol", 0))
+        pct_chg = (
+            (close - previous_close) / previous_close * 100
+            if previous_close is not None and previous_close > 0
+            else None
+        )
+        turnover = volume * 10_000 / float_shares if float_shares > 0 else None
+        result.append(
+            (
+                code,
+                d,
+                float(b["open"]),
+                float(b["high"]),
+                float(b["low"]),
+                close,
+                volume,
+                float(b.get("amount", 0)),
+                pct_chg,
+                turnover,
+            )
+        )
+        previous_close = close
     return result
 
 
@@ -99,11 +159,14 @@ def sync_stock_kline(conn: sqlite3.Connection, api: TdxHq_API, days: int, worker
     codes = _all_stock_codes(conn)
     total = 0
     failed = 0
-    print(f"  个股 K 线: {len(codes)} 只 ({workers}线程) …", end=" ", flush=True)
+    n_codes = len(codes)
+    print(f"  个股 K 线: {n_codes} 只 ({workers}线程)")
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = {pool.submit(_download_one_stock, c, m, days): c for c, m in codes}
+        done = 0
         for f in as_completed(futures):
+            done += 1
             code = futures[f]
             try:
                 rows = f.result()
@@ -111,15 +174,20 @@ def sync_stock_kline(conn: sqlite3.Connection, api: TdxHq_API, days: int, worker
                     for r in rows:
                         conn.execute(
                             "INSERT OR REPLACE INTO daily_k VALUES (?,?,?,?,?,?,?,?,?,?)",
-                            (r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], None, None),
+                            r,
                         )
                         total += 1
                 else:
                     failed += 1
             except Exception:
                 failed += 1
+            # 每完成 5% 或最后一只输出进度
+            step = max(1, n_codes // 20)
+            if done % step == 0 or done == n_codes:
+                pct = done * 100 // n_codes
+                print(f"  [KLINE:{done}/{n_codes}] {pct}%", flush=True)
     conn.commit()
-    print(f"{total} 条" + (f", {failed} 失败" if failed else ""))
+    print(f"  → {total} 条" + (f", {failed} 失败" if failed else ""))
     return total
 
 
@@ -159,7 +227,7 @@ def sync_index_kline(conn: sqlite3.Connection, api: TdxHq_API, days: int) -> int
 # ═══════════════════════════════════════════════════════════════════
 
 def sync_stock_list(conn: sqlite3.Connection) -> int:
-    """更新股票代码-名称映射（全量覆盖，15 秒）。"""
+    """更新股票代码-名称映射（全量覆盖，含总市值）。"""
     print("  股票列表 …", end=" ", flush=True)
     try:
         df = ak.stock_zh_a_spot()
@@ -167,17 +235,68 @@ def sync_stock_list(conn: sqlite3.Connection) -> int:
         print("失败")
         return 0
 
-    conn.execute("CREATE TABLE IF NOT EXISTS stock_list (code TEXT PRIMARY KEY, name TEXT)")
+    conn.execute("CREATE TABLE IF NOT EXISTS stock_list (code TEXT PRIMARY KEY, name TEXT, total_mv REAL)")
+    # 加列（兼容旧表）
+    try:
+        conn.execute("ALTER TABLE stock_list ADD COLUMN total_mv REAL")
+    except sqlite3.OperationalError:
+        pass  # 列已存在
     conn.execute("DELETE FROM stock_list")
     for _, row in df.iterrows():
         name = row["名称"]
-        # 去掉 XD/XR/DR 除权除息前缀
         for px in ("XD","XR","DR"):
             if name.startswith(px): name = name[len(px):]; break
-        conn.execute("INSERT OR REPLACE INTO stock_list VALUES (?,?)", (row["代码"], name))
+        mv = float(row.get("总市值", 0) or 0)
+        conn.execute("INSERT OR REPLACE INTO stock_list VALUES (?,?,?)", (row["代码"], name, mv))
     conn.commit()
     print(f"{len(df)} 只")
     return len(df)
+
+
+def _download_market_cap(code: str, market: int) -> float:
+    """Use the latest TDX close and total shares to calculate total market cap."""
+    api = _tdx_connect()
+    try:
+        bars = api.get_security_bars(9, market, code, 0, 1)
+        finance = api.get_finance_info(market, code) or {}
+        close = float(bars[-1]["close"]) if bars else 0.0
+        total_shares = float(finance.get("zongguben", 0) or 0)
+    except (IndexError, KeyError, TypeError, ValueError):
+        return 0.0
+    return close * total_shares if close > 0 and total_shares > 0 else 0.0
+
+
+def sync_stock_market_caps(conn: sqlite3.Connection, workers: int = 16) -> int:
+    """Refresh total market cap for the non-ST Shanghai/Shenzhen main board."""
+    from core.zg_screen import is_main_board_stock
+
+    stocks = []
+    for raw_code, name in conn.execute("SELECT code, name FROM stock_list").fetchall():
+        code = str(raw_code).lower().removeprefix("sh").removeprefix("sz").removeprefix("bj")
+        if is_main_board_stock(code, name or ""):
+            stocks.append((raw_code, code, 1 if code.startswith("6") else 0))
+
+    updated = 0
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {
+            pool.submit(_download_market_cap, code, market): raw_code
+            for raw_code, code, market in stocks
+        }
+        for future in as_completed(futures):
+            try:
+                total_mv = float(future.result())
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(total_mv) or total_mv <= 0:
+                continue
+            conn.execute(
+                "UPDATE stock_list SET total_mv=? WHERE code=?",
+                (total_mv, futures[future]),
+            )
+            updated += 1
+    conn.commit()
+    print(f"  股票市值: {updated}/{len(stocks)} 只更新")
+    return updated
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -197,9 +316,10 @@ def sync_concept_kline(conn: sqlite3.Connection, workers: int = 8) -> int:
         return 0
 
     concepts = names["name"].tolist()
+    n_concepts = len(concepts)
     total = 0
     failed = 0
-    print(f"  概念 K 线: {len(concepts)} 个 ({workers}线程) …", end=" ", flush=True)
+    print(f"  概念 K 线: {n_concepts} 个 ({workers}线程)")
 
     def _fetch_one(name: str) -> list[tuple]:
         try:
@@ -224,7 +344,9 @@ def sync_concept_kline(conn: sqlite3.Connection, workers: int = 8) -> int:
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = {pool.submit(_fetch_one, c): c for c in concepts}
+        done = 0
         for f in as_completed(futures):
+            done += 1
             try:
                 rows = f.result()
                 if rows:
@@ -234,8 +356,12 @@ def sync_concept_kline(conn: sqlite3.Connection, workers: int = 8) -> int:
                         total += 1
             except Exception:
                 failed += 1
+            step = max(1, n_concepts // 20)
+            if done % step == 0 or done == n_concepts:
+                pct = done * 100 // n_concepts
+                print(f"  [CONCEPT:{done}/{n_concepts}] {pct}%", flush=True)
     conn.commit()
-    print(f"{total} 条" + (f", {failed} 失败" if failed else ""))
+    print(f"  → {total} 条" + (f", {failed} 失败" if failed else ""))
     return total
 
 
@@ -272,6 +398,42 @@ def sync_concept_fund_flow(conn: sqlite3.Connection) -> int:
     return count
 
 
+
+# ═══════════════════════════════════════════════════════════════════
+# 6. 基金净值（从持仓看板读取基金代码）
+# ═══════════════════════════════════════════════════════════════════
+
+def sync_fund_nav(conn: sqlite3.Connection) -> int:
+    """同步持仓中所有开放式基金净值到独立的 fund_nav 表。"""
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS fund_nav ("
+        "code TEXT NOT NULL,date TEXT NOT NULL,nav REAL NOT NULL,PRIMARY KEY(code,date))"
+    )
+    codes = [r[0] for r in conn.execute(
+        "SELECT DISTINCT code FROM portfolio_positions WHERE type='基金' AND code!='' AND code IS NOT NULL"
+    ).fetchall()]
+    if not codes:
+        print("  基金净值: 无持仓基金，跳过")
+        return 0
+    total = 0
+    print(f"  基金净值: {len(codes)} 只")
+    for i, code in enumerate(codes, 1):
+        try:
+            df = ak.fund_open_fund_info_em(symbol=code, indicator='单位净值走势')
+            nav = float(df['单位净值'].iloc[-1])
+            nav_date = str(df['净值日期'].iloc[-1])[:10]
+            conn.execute(
+                "INSERT OR REPLACE INTO fund_nav(code,date,nav) VALUES (?,?,?)",
+                (code, nav_date, nav),
+            )
+            total += 1
+        except Exception as e:
+            print(f"    {code} 失败: {e}")
+    conn.commit()
+    print(f"  → {total}/{len(codes)} 只更新")
+    return total
+
+
 # ═══════════════════════════════════════════════════════════════════
 # 主流程
 # ═══════════════════════════════════════════════════════════════════
@@ -294,7 +456,7 @@ def sync(days: int = 2) -> None:
 
     # 1. 个股 K 线（多线程）
     t1 = time.time()
-    n1 = sync_stock_kline(conn, api, days)
+    n1 = sync_stock_kline(conn, api, days, workers=16)
     t1 = time.time() - t1
 
     # 2. 指数 K 线
@@ -309,9 +471,14 @@ def sync(days: int = 2) -> None:
     n3 = sync_stock_list(conn)
     t3 = time.time() - t3
 
+    # 3.1 主板股票总市值（用于严格选股门槛）
+    t_mv = time.time()
+    n_mv = sync_stock_market_caps(conn, workers=16)
+    t_mv = time.time() - t_mv
+
     # 4. 概念 K 线
     t4 = time.time()
-    n4 = sync_concept_kline(conn, 8)
+    n4 = sync_concept_kline(conn, workers=12)
     t4 = time.time() - t4
 
     # 5. 概念资金流
@@ -319,10 +486,15 @@ def sync(days: int = 2) -> None:
     n5 = sync_concept_fund_flow(conn)
     t5 = time.time() - t5
 
-    # 6. Z哥信号预计算
+    # 6. 基金净值
     t6 = time.time()
-    n6 = sync_zg_signals(conn)
+    n6 = sync_fund_nav(conn)
     t6 = time.time() - t6
+
+    # 7. Z哥信号预计算
+    t7 = time.time()
+    n7 = sync_zg_signals(conn)
+    t7 = time.time() - t7
 
     conn.close()
 
@@ -332,9 +504,11 @@ def sync(days: int = 2) -> None:
     print(f"  个股K线:  {n1:>6} 条  ({t1:.0f}s)")
     print(f"  指数K线:  {n2:>6} 条  ({t2:.0f}s)")
     print(f"  股票列表: {n3:>6} 只  ({t3:.0f}s)")
+    print(f"  股票市值: {n_mv:>6} 只  ({t_mv:.0f}s)")
     print(f"  概念K线:  {n4:>6} 条  ({t4:.0f}s)")
     print(f"  概念资金: {n5:>6} 条  ({t5:.0f}s)")
-    print(f"  Z哥信号:  {n6:>6} 条  ({t6:.0f}s)")
+    print(f"  基金净值: {n6:>6} 只  ({t6:.0f}s)")
+    print(f"  Z哥信号:  {n7:>6} 条  ({t7:.0f}s)")
 
 
 def main() -> None:
@@ -345,20 +519,51 @@ def main() -> None:
 
 
 def sync_zg_signals(conn: sqlite3.Connection) -> int:
-    """预计算 Z 哥 7 个策略规则，写入 zg_signals 表。"""
-    from core.zg_screen import SCREENERS
+    """为非 ST 沪深主板股票预计算全部 Z 哥策略，写入信号表。"""
+    import pandas as pd
+    from core.zg_screen import SCREENERS, _load_klines, is_screening_eligible_stock
     conn.execute("""CREATE TABLE IF NOT EXISTS zg_signals (
         code TEXT NOT NULL, rule_name TEXT NOT NULL, score REAL,
         details TEXT, date TEXT NOT NULL,
         PRIMARY KEY (code, rule_name, date))""")
-    codes = [r[0] for r in conn.execute(
-        "SELECT DISTINCT code FROM daily_k WHERE code NOT GLOB '399*' ORDER BY code").fetchall()]
+    stock_metadata = {
+        str(code).lower().removeprefix("sh").removeprefix("sz").removeprefix("bj"): (
+            name or "",
+            total_mv,
+        )
+        for code, name, total_mv in conn.execute(
+            "SELECT code, name, total_mv FROM stock_list"
+        ).fetchall()
+    }
+    codes = [
+        code
+        for (code,) in conn.execute(
+            "SELECT DISTINCT code FROM daily_k ORDER BY code"
+        ).fetchall()
+        if is_screening_eligible_stock(
+            code,
+            *stock_metadata.get(str(code), ("", 0)),
+        )
+    ]
+    n_codes = len(codes)
+    n_rules = len(SCREENERS)
+    print(f"  Z哥信号: {n_codes} 只 × {n_rules} 规则")
     today = date.today().isoformat()
+    conn.execute("DELETE FROM zg_signals WHERE date=?", (today,))
     total = 0
-    for code in codes:
+    for i, code in enumerate(codes, 1):
+        # 每只股票只加载一次 K 线，全部 screener 共用。
+        df = _load_klines(code)
+        if df is None:
+            continue
+        # 预处理一次：datetime + sort，标记后 screener 内不再 copy
+        df = df.copy()
+        df["date"] = pd.to_datetime(df["date"], errors="raise")
+        df = df.sort_values("date").reset_index(drop=True)
+        df.attrs["_zg_canonical_frame"] = True
         for rule_name, screener in SCREENERS.items():
             try:
-                result = screener(code)
+                result = screener(code, df=df)
                 if result and result.get("hit"):
                     conn.execute(
                         "INSERT OR REPLACE INTO zg_signals VALUES (?,?,?,?,?)",
@@ -366,7 +571,15 @@ def sync_zg_signals(conn: sqlite3.Connection) -> int:
                     total += 1
             except Exception:
                 pass
+        # 每 100 只提交一次，减少 I/O 抖动
+        if i % 100 == 0:
+            conn.commit()
+        step = max(1, n_codes // 20)
+        if i % step == 0 or i == n_codes:
+            pct = i * 100 // n_codes
+            print(f"  [SIGNAL:{i}/{n_codes}] {pct}%", flush=True)
     conn.commit()
+    print(f"  → {total} 条命中")
     return total
 
 

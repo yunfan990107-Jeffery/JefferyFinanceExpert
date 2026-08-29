@@ -24,6 +24,10 @@ from core.research_zg import build_zg_bundle, prepare_zg_frame, run_screeners
 from core.research_snapshot import ProjectDataProvider
 from core.research_service import ResearchService
 from core.research_store import ResearchStore
+from core.screen_detail import build_screen_detail
+from core.zg_screen import SCREENERS, is_screening_eligible_stock
+from core.intelligence_store import IntelligenceStore
+from core.intelligence_service import IntelligenceService
 
 logger = logging.getLogger(__name__)
 
@@ -41,10 +45,17 @@ app.include_router(quant_router)
 _market_db = Path(__file__).resolve().parent.parent / "data" / "market_data.sqlite"
 research_store = ResearchStore(_market_db)
 research_service = ResearchService(ProjectDataProvider(_market_db), research_store)
+intelligence_store = IntelligenceStore(_market_db)
+intelligence_service = IntelligenceService(intelligence_store)
 
 
 class ResearchStartRequest(BaseModel):
     risk_profile: str = "balanced"
+
+
+class WatchlistRequest(BaseModel):
+    code: str
+    name: str = ""
 
 fc = FeishuClient()
 
@@ -107,6 +118,150 @@ def get_news_raw(keyword: str = "A股", limit: int = 20):
     """获取原始新闻（不经过 AI 分级，节省 token）。"""
     news = data_fetcher.get_news(keyword, limit=limit)
     return {"data": news}
+
+
+@app.get("/api/macro/snapshot")
+def macro_snapshot():
+    """获取宏观数据快照（CPI/PMI/M2）。"""
+    from core.macro import get_macro_snapshot
+    return {"data": get_macro_snapshot()}
+
+
+@app.get("/api/macro/news")
+def macro_news():
+    """获取宏观要闻（央视新闻联播文字稿）。"""
+    import akshare as ak
+    from datetime import date
+    try:
+        df = ak.news_cctv(date=date.today().strftime("%Y%m%d"))
+        items = []
+        for _, row in df.iterrows():
+            title = str(row.get("title", "")).strip()
+            content = str(row.get("content", "")).strip()
+            if not title:
+                continue
+            items.append({
+                "title": title,
+                "summary": content[:200] if content else "",
+                "time": str(row.get("date", "")),
+                "source": "央视新闻",
+            })
+        return {"data": items}
+    except Exception:
+        return {"data": []}
+
+
+@app.get("/api/macro/news/global")
+def macro_news_global():
+    """获取国际财经要闻（财新快讯）。"""
+    import akshare as ak
+    try:
+        df = ak.stock_news_main_cx()
+        items = []
+        for _, row in df.iterrows():
+            tag = str(row.get("tag", "")).strip()
+            summary = str(row.get("summary", "")).strip()
+            if not summary:
+                continue
+            # 过滤掉"周刊提前读"（付费墙），保留财经类
+            if tag == "周刊提前读":
+                continue
+            items.append({
+                "title": summary[:120],
+                "summary": summary,
+                "time": "",
+                "source": f"财新 · {tag}",
+            })
+        return {"data": items[:30]}
+    except Exception:
+        return {"data": []}
+
+
+# ═══════════════════════════════════════════════════════════════════
+# 信息总览决策引擎
+# ═══════════════════════════════════════════════════════════════════
+
+
+@app.get("/api/intelligence/watchlist")
+def intelligence_watchlist():
+    return {"data": intelligence_store.list_watchlist()}
+
+
+@app.post("/api/intelligence/watchlist")
+def intelligence_watchlist_add(body: WatchlistRequest):
+    code = body.code.strip()
+    if len(code) != 6 or not code.isdigit():
+        raise HTTPException(status_code=422, detail="股票代码必须为 6 位数字")
+    try:
+        item = intelligence_store.add_watch(code, body.name.strip() or code)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"data": item}
+
+
+@app.delete("/api/intelligence/watchlist/{code}")
+def intelligence_watchlist_remove(code: str):
+    intelligence_store.remove_watch(code)
+    return {"ok": True}
+
+
+@app.get("/api/intelligence/overview")
+def intelligence_overview():
+    macro = intelligence_store.get_latest_report("macro", "global")
+    watchlist = []
+    for item in intelligence_store.list_watchlist():
+        report = intelligence_store.get_latest_report("watch", item["code"])
+        watchlist.append(
+            {
+                **item,
+                "report": report["payload"] if report else None,
+                "report_created_at": report["created_at"] if report else "",
+            }
+        )
+    return {
+        "data": {
+            "macro": macro["payload"] if macro else None,
+            "macro_created_at": macro["created_at"] if macro else "",
+            "watchlist": watchlist,
+            "latest_run": intelligence_store.get_latest_update_run(),
+        }
+    }
+
+
+@app.get("/api/intelligence/watch/{code}")
+def intelligence_watch_detail(code: str):
+    item = next(
+        (entry for entry in intelligence_store.list_watchlist() if entry["code"] == code),
+        None,
+    )
+    if item is None:
+        raise HTTPException(status_code=404, detail="该股票不在特别关注中")
+    report = intelligence_store.get_latest_report("watch", code)
+    return {
+        "data": {
+            **item,
+            "report": report["payload"] if report else None,
+            "report_created_at": report["created_at"] if report else "",
+        }
+    }
+
+
+@app.post("/api/intelligence/update/start", status_code=status.HTTP_202_ACCEPTED)
+def intelligence_update_start(background_tasks: BackgroundTasks):
+    latest = intelligence_store.get_latest_update_run()
+    if latest and latest["status"] in {"queued", "running"}:
+        return {"data": latest}
+    run = intelligence_service.queue_refresh()
+    background_tasks.add_task(intelligence_service.run_refresh, run["run_id"])
+    return {"data": run}
+
+
+@app.get("/api/intelligence/update/{run_id}")
+def intelligence_update_status(run_id: str):
+    run = intelligence_store.get_update_run(run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="更新任务不存在")
+    return {"data": run}
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -290,25 +445,27 @@ def market_indices():
     db = Path(__file__).resolve().parent.parent / "data" / "market_data.sqlite"
     conn = sqlite3.connect(str(db))
     index_map = {
-        "000001": ("上证指数",  "A股", 3000, 5000),
-        "399001": ("深证成指",  "A股", 10000, 20000),
-        "399006": ("创业板指",  "A股", 2000, 5000),
-        "000688": ("科创50",   "A股", 1000, 3000),
-        "000300": ("沪深300",   "A股", 3000, 6000),
-        "000016": ("上证50",   "A股", 2000, 3500),
+        "000001": ("上证指数",  "A股"),
+        "399001": ("深证成指",  "A股"),
+        "399006": ("创业板指",  "A股"),
+        "000688": ("科创50",   "A股"),
+        "000300": ("沪深300",   "A股"),
+        "000016": ("上证50",   "A股"),
     }
     result = []
-    for code, (name, market, lo, hi) in index_map.items():
+    for code, (name, market) in index_map.items():
         row = conn.execute(
             "SELECT close, date FROM daily_k WHERE code=? ORDER BY date DESC LIMIT 2",
             (code,),
         ).fetchall()
-        if row and len(row) >= 2 and lo <= row[0][0] <= hi:
-            latest, prev = row[0][0], row[1][0]
-            pct = round((latest - prev) / prev * 100, 2)
-            result.append({"name": name, "code": code, "price": round(latest, 2), "change_pct": pct, "market": market})
-        elif row and lo <= row[0][0] <= hi:
-            result.append({"name": name, "code": code, "price": round(row[0][0], 2), "change_pct": 0, "market": market})
+        if not row:
+            continue
+        latest_price = row[0][0]
+        if len(row) >= 2 and row[1][0] and row[1][0] != 0:
+            pct = round((latest_price - row[1][0]) / row[1][0] * 100, 2)
+        else:
+            pct = 0
+        result.append({"name": name, "code": code, "price": round(latest_price, 2), "change_pct": pct, "market": market})
     conn.close()
     return {"data": result}
 
@@ -421,6 +578,8 @@ def zg_screen(body: dict):
     rules = body.get("rules", [])
     if not rules:
         return {"data": []}
+    if not isinstance(rules, list) or any(rule not in SCREENERS for rule in rules):
+        raise HTTPException(status_code=422, detail="筛选规则不存在或已停用")
     import sqlite3
     from pathlib import Path
     from collections import defaultdict
@@ -429,25 +588,38 @@ def zg_screen(body: dict):
     placeholders = ",".join("?" for _ in rules)
     rows = conn.execute(
         f"SELECT z.code, z.rule_name, z.score, z.details, "
-        f"COALESCE(s.name, z.code) as name, "
+        f"COALESCE(s.name, z.code) as name, COALESCE(s.total_mv, 0) as total_mv, "
         f"COALESCE(sl.close, 0) as close, COALESCE(sl.date, '') as date, "
+        f"COALESCE(sl.pct_chg, 0) as pct_chg, COALESCE(sl.turnover, 0) as turnover, "
         f"COALESCE(i.industry, '') as industry, "
         f"COALESCE(c.concepts, '') as concepts "
         f"FROM zg_signals z "
-        f"LEFT JOIN (SELECT REPLACE(REPLACE(REPLACE(code,'sh',''),'sz',''),'bj','') as code, name FROM stock_list) s ON z.code = s.code "
-        f"LEFT JOIN (SELECT code, close, date FROM daily_k WHERE (code,date) IN (SELECT code, MAX(date) FROM daily_k GROUP BY code)) sl ON z.code = sl.code "
+        f"LEFT JOIN (SELECT REPLACE(REPLACE(REPLACE(code,'sh',''),'sz',''),'bj','') as code, name, total_mv FROM stock_list) s ON z.code = s.code "
+        f"LEFT JOIN (SELECT code, close, date, pct_chg, turnover FROM daily_k WHERE (code,date) IN (SELECT code, MAX(date) FROM daily_k GROUP BY code)) sl ON z.code = sl.code "
         f"LEFT JOIN stock_industry i ON z.code = i.code "
         f"LEFT JOIN (SELECT code, GROUP_CONCAT(concept_name, '|') as concepts FROM stock_concept GROUP BY code) c ON z.code = c.code "
         f"WHERE z.rule_name IN ({placeholders}) AND z.date=(SELECT MAX(date) FROM zg_signals) "
+        f"AND z.code NOT LIKE '30%' "
+        f"AND z.code NOT LIKE '688%' "
+        f"AND z.code NOT LIKE '8%' "
+        f"AND z.code NOT LIKE '4%' "
         f"ORDER BY z.code",
         rules,
     ).fetchall()
-    merged = defaultdict(lambda: {"rules": [], "scores": {}, "details": {}, "name": "", "close": 0, "date": "", "industry": "", "concepts": ""})
+    rows = [
+        row
+        for row in rows
+        if is_screening_eligible_stock(row[0], row[4], row[5])
+    ]
+    merged = defaultdict(lambda: {"rules": [], "scores": {}, "details": {}, "name": "", "total_mv": 0, "close": 0, "date": "", "pct_chg": 0, "turnover": 0, "industry": "", "concepts": ""})
     for r in rows:
-        code, rule, score, det, name, close, date, industry, concepts = r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8]
+        code, rule, score, det, name, total_mv, close, date, pct_chg, turnover, industry, concepts = r
         merged[code]["name"] = name
+        merged[code]["total_mv"] = total_mv or 0
         merged[code]["close"] = close
         merged[code]["date"] = date
+        merged[code]["pct_chg"] = pct_chg or 0
+        merged[code]["turnover"] = turnover or 0
         merged[code]["industry"] = industry or ""
         merged[code]["concepts"] = concepts or ""
         merged[code]["rules"].append(rule)
@@ -457,11 +629,36 @@ def zg_screen(body: dict):
     merged = {c: v for c, v in merged.items() if len(v["rules"]) == len(rules)}
     conn.close()
     return {"data": [
-        {"code": c, "name": v["name"], "close": v["close"], "date": v["date"],
+        {"code": c, "name": v["name"], "total_mv": v["total_mv"],
+         "close": v["close"], "date": v["date"],
+         "pct_chg": v["pct_chg"], "turnover": v["turnover"],
          "industry": v["industry"], "concepts": v["concepts"],
          "rules": v["rules"], "scores": v["scores"], "details": v["details"]}
-        for c, v in sorted(merged.items())
+        for c, v in sorted(
+            merged.items(),
+            key=lambda item: (-sum(item[1]["scores"].values()), item[0]),
+        )
     ]}
+
+
+@app.post("/api/screen/previews")
+def screen_previews(body: dict):
+    """Return presentation metrics for at most one visible page of stocks."""
+    codes = body.get("codes", [])
+    if not isinstance(codes, list) or not 1 <= len(codes) <= 20:
+        raise HTTPException(status_code=422, detail="股票代码数量必须为 1 至 20 个")
+    clean_codes = list(dict.fromkeys(str(code).strip() for code in codes))
+    if any(len(code) != 6 or not code.isdigit() for code in clean_codes):
+        raise HTTPException(status_code=422, detail="股票代码必须为 6 位数字")
+
+    previews = {}
+    for code in clean_codes:
+        try:
+            previews[code] = build_screen_detail(code, _load_zg_frame(code))
+        except Exception as exc:
+            logger.warning("Screen preview unavailable for %s: %s", code, exc)
+            previews[code] = {"code": code, "error": "指标数据不足"}
+    return {"data": previews}
 
 
 @app.get("/api/zg/{code}")
@@ -495,8 +692,11 @@ def _load_zg_frame(code: str):
             row[1] for row in conn.execute("PRAGMA table_info(daily_k)").fetchall()
         }
         columns = ["date", "open", "high", "low", "close", "volume"]
-        if "amount" in table_columns:
-            columns.append("amount")
+        columns.extend(
+            column
+            for column in ("amount", "pct_chg", "turnover")
+            if column in table_columns
+        )
         rows = conn.execute(
             f"SELECT {', '.join(columns)} FROM daily_k "
             "WHERE code=? ORDER BY date",
@@ -507,7 +707,12 @@ def _load_zg_frame(code: str):
     return pd.DataFrame(rows, columns=columns)
 
 
-from core.portfolio import init_tables as _init_pt, get_portfolio as _get_pt
+from core.portfolio import (
+    default_unit_for_type as _default_portfolio_unit,
+    get_market_value_curve as _get_portfolio_curve,
+    get_portfolio as _get_pt,
+    init_tables as _init_pt,
+)
 
 _init_pt()
 
@@ -525,8 +730,10 @@ def portfolio_add(body: dict):
     c = sqlite3.connect(str(db))
     c.execute(
         "INSERT INTO portfolio_positions (code,name,type,category,cost,quantity,unit,tag2,tag3,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,date('now'),date('now'))",
-        (body.get("code", ""), body.get("name"), body.get("type"), body.get("category"),
-         body.get("cost"), body.get("quantity"), body.get("unit", "股"), body.get("tag2", ""), body.get("tag3", "")),
+        (body.get("code", ""), body.get("name"), body.get("type"), body.get("category", ""),
+         body.get("cost"), body.get("quantity"),
+         body.get("unit") or _default_portfolio_unit(body.get("type", "股票")),
+         body.get("tag2", ""), body.get("tag3", "")),
     )
     c.commit(); c.close()
     return {"ok": True}
@@ -545,7 +752,14 @@ def portfolio_adjust(pid: int, body: dict):
     action = body.get("action", "buy")
     qty = body.get("quantity", 0)
     price = body.get("price", 0)
-    if action == "buy":
+    if action == "update":
+        field = body.get("field", "")
+        value = body.get("value", 0)
+        if field == "cost":
+            c.execute("UPDATE portfolio_positions SET cost=?, updated_at=date('now') WHERE id=?", (value, pid))
+        elif field == "quantity":
+            c.execute("UPDATE portfolio_positions SET quantity=?, updated_at=date('now') WHERE id=?", (value, pid))
+    elif action == "buy":
         new_qty = old_qty + qty
         new_cost = (old_cost * old_qty + price * qty) / new_qty if new_qty else old_cost
     else:
@@ -614,38 +828,9 @@ def portfolio_tags_save(body: dict):
 
 @app.get("/api/portfolio/curve")
 def portfolio_curve(type: str = "全部", days: int = 90):
-    """收益曲线：返回每日持仓总市值 [{date, value}, ...]"""
-    import sqlite3
-    from pathlib import Path
-    db = Path(__file__).resolve().parent.parent / "data" / "market_data.sqlite"
-    conn = sqlite3.connect(str(db))
-    # 获取持仓
-    rows = conn.execute("SELECT code, type, quantity FROM portfolio_positions WHERE code != ''").fetchall()
-    # 按 type 过滤
-    if type != "全部":
-        rows = [r for r in rows if r[1] == type]
-    if not rows:
-        conn.close(); return {"data": []}
-    # 获取所有相关日期的市值
-    codes = list(set(r[0] for r in rows if r[0]))
-    qty_map = {r[0]: r[2] for r in rows if r[0]}
-    if not codes:
-        conn.close(); return {"data": []}
-    placeholders = ",".join("?" * len(codes))
-    prices = conn.execute(
-        f"SELECT code, date, close FROM daily_k WHERE code IN ({placeholders}) ORDER BY date",
-        codes
-    ).fetchall()
-    # 按日期聚合
-    from collections import defaultdict
-    daily = defaultdict(float)
-    for code, date, close in prices:
-        daily[date] += qty_map.get(code, 0) * (close or 0)
-    # 排序并取最近 days 天
-    sorted_dates = sorted(daily.keys())[-days:]
-    result = [{"date": d, "value": round(daily[d], 2)} for d in sorted_dates]
-    conn.close()
-    return {"data": result}
+    """按当前持仓份额回溯每日市值，不冒充真实投资收益率。"""
+    result = _get_portfolio_curve(type_filter=type, days=days)
+    return {"data": result["data"], "basis": result["basis"]}
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -670,37 +855,72 @@ def _run_sync():
         gap = (_date.today() - _date.fromisoformat(latest)).days if latest else 365
         days = max(1, min(gap + 3, 365))  # 至少1天，最多365天，加3天缓冲
         _sync_status["log"].append(f"最新数据: {latest}，需补 {days} 天")
+        _sync_status["pct1"] = 2
+        _sync_status["stage"] = "连接数据源…"
         proc = _sp.Popen(
-            [sys.executable, str(Path(__file__).resolve().parent.parent / "scripts" / "sync_daily.py"), "--days", str(days)],
+            [sys.executable, "-B", "-u", str(Path(__file__).resolve().parent.parent / "scripts" / "sync_daily.py"), "--days", str(days)],
             stdout=_sp.PIPE, stderr=_sp.STDOUT, text=True, bufsize=1,
             cwd=str(Path(__file__).resolve().parent.parent)
         )
+        # 步骤权重（总100%），用于合成单一总进度条
+        import re
+        _W = {"KLINE": 38, "INDEX": 2, "STOCK": 3, "CONCEPT": 15, "FUND": 2, "SIGNAL": 40}
+        _ORDER = ["KLINE", "INDEX", "STOCK", "CONCEPT", "FUND", "SIGNAL"]
+        def _overall(step, pct):
+            total = 0
+            for s in _ORDER:
+                if s == step:
+                    total += _W[s] * pct / 100
+                    break
+                else:
+                    total += _W[s]
+            return int(total)
         for line in iter(proc.stdout.readline, ''):
             line = line.strip()
             if not line: continue
             _sync_status["log"].append(line)
             if len(_sync_status["log"]) > 100: _sync_status["log"] = _sync_status["log"][-100:]
-            # Parse progress: "[200/7368] 3%"
-            import re
-            m1 = re.search(r'\[(\d+)/(\d+)\].*?(\d+)%', line)
-            if m1:
-                cur, total, pct = int(m1.group(1)), int(m1.group(2)), int(m1.group(3))
-                if total > 100:  # 个股K线
-                    _sync_status["stage"] = "个股/指数K线"
-                    _sync_status["pct1"] = pct
-                else:  # 概念板块
-                    _sync_status["stage"] = "板块数据"
-                    _sync_status["pct2"] = pct
-            elif '概念' in line and ('K线' in line or '资金' in line):
-                _sync_status["stage"] = "板块数据"
-            elif 'Z哥信号' in line or '指标' in line or '计算' in line:
-                _sync_status["stage"] = "Z哥指标计算"
-                _sync_status["pct2"] = 100
+            # Parse progress: "[KLINE:200/7368] 3%" / "[CONCEPT:50/400] 12%" / "[SIGNAL:500/5000] 10%"
+            m = re.search(r'\[(KLINE|CONCEPT|SIGNAL):(\d+)/(\d+)\]\s*(\d+)%', line)
+            if m:
+                step, pct = m.group(1), int(m.group(4))
+                _sync_status["pct1"] = _overall(step, pct)
+                if step == "KLINE":
+                    _sync_status["stage"] = f"个股/指数K线 {pct}%"
+                elif step == "CONCEPT":
+                    _sync_status["stage"] = f"板块数据 {pct}%"
+                elif step == "SIGNAL":
+                    _sync_status["stage"] = f"Z哥指标计算 {pct}%"
+            elif '指数 K 线' in line:
+                _sync_status["pct1"] = _W["KLINE"]
+                _sync_status["stage"] = "指数K线"
             elif '股票列表' in line:
-                _sync_status["stage"] = "股票列表更新"
+                _sync_status["pct1"] = _W["KLINE"] + _W["INDEX"]
+                _sync_status["stage"] = "股票列表"
+            elif '概念 K 线' in line:
+                _sync_status["pct1"] = _W["KLINE"] + _W["INDEX"] + _W["STOCK"]
+                _sync_status["stage"] = "板块数据"
+            elif '概念资金' in line:
+                _sync_status["pct1"] = sum(_W[s] for s in _ORDER[:4])
+                _sync_status["stage"] = "概念资金流"
+            elif 'Z哥信号' in line:
+                _sync_status["pct1"] = sum(_W[s] for s in _ORDER[:5])
+                _sync_status["stage"] = "Z哥指标计算"
         proc.wait()
+        if proc.returncode:
+            raise RuntimeError(f"行情数据同步失败（退出码 {proc.returncode}）")
+        _sync_status["pct1"] = 96
+        _sync_status["stage"] = "更新宏观与特别关注情报"
+        _sync_status["log"].append("开始更新宏观数据、政策新闻与特别关注股票新闻")
+        try:
+            intelligence_run = intelligence_service.queue_refresh()
+            intelligence_service.run_refresh(intelligence_run["run_id"])
+            _sync_status["log"].append("信息情报更新完成")
+        except Exception as intelligence_error:
+            _sync_status["log"].append(f"信息情报更新失败，行情数据已正常完成: {intelligence_error}")
         _sync_status["done"] = True
         _sync_status["stage"] = "完成"
+        _sync_status["pct1"] = 100
     except Exception as e:
         _sync_status["log"].append(f"错误: {e}")
         _sync_status["done"] = True
@@ -724,6 +944,8 @@ def sync_status():
         "stage": _sync_status["stage"],
         "log": _sync_status["log"],
         "done": _sync_status["done"],
+        "pct1": _sync_status["pct1"],
+        "pct2": _sync_status["pct2"],
     }
 
 

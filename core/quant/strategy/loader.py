@@ -25,6 +25,7 @@ from core.quant.strategy.models import (
 COMPOSITE_SCORE_FIELD = "composite_score"
 COMPOSITE_SOURCE_FACTORS = ("zg.b1", "zg.brick", "price_volume.double_up_five")
 COMPOSITE_SOURCE_COLUMN = "score_0_100"
+ENTRY_SCORE_FIELD = "entry_score"
 
 
 def load_strategy(path: str | Path) -> StrategySpec:
@@ -77,6 +78,19 @@ def _validate_references(spec: StrategySpec) -> None:
 
     referenced = _referenced_fields(spec)
     for field_name in sorted(referenced):
+        if field_name == ENTRY_SCORE_FIELD:
+            missing_scores = [
+                factor_ref.name
+                for factor_ref in spec.factors
+                if COMPOSITE_SOURCE_COLUMN
+                not in available[factor_ref.name]
+            ]
+            if missing_scores:
+                raise StrategyValidationError(
+                    f"{ENTRY_SCORE_FIELD} requires score_0_100 from every "
+                    f"declared factor, missing: {missing_scores}"
+                )
+            continue
         if field_name == COMPOSITE_SCORE_FIELD:
             missing = [f for f in COMPOSITE_SOURCE_FACTORS if f not in available]
             if missing:
@@ -88,7 +102,7 @@ def _validate_references(spec: StrategySpec) -> None:
         if "." not in field_name:
             raise StrategyValidationError(
                 f"field {field_name!r} must be '<factor>.<column>' or "
-                f"'{COMPOSITE_SCORE_FIELD}'"
+                f"'{COMPOSITE_SCORE_FIELD}' or '{ENTRY_SCORE_FIELD}'"
             )
         ref, _, column = field_name.rpartition(".")
         if ref not in available:

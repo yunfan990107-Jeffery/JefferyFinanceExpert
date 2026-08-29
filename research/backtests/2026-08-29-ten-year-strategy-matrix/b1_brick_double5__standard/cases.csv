@@ -1,0 +1,4 @@
+﻿case_type,ts_code,entry_date,exit_date,quantity,entry_price,exit_price,gross_pnl,net_pnl,return_pct,holding_days,exit_reason
+最佳,603013.SH,2023-10-24,2023-11-27,3700,18.4507,22.249,14053.71,13973.4,20.4633,34,didi_stop
+最差,600604.SH,2018-12-04,2018-12-06,200,442.8391,367.3731,-15093.2,-15172.07,-17.126,2,signal_candle_stop
+典型,002810.SZ,2016-09-29,2016-09-30,1900,51.55,49.18,-4503.0,-4599.48,-4.6948,1,signal_candle_stop

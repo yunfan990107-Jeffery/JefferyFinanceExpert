@@ -72,6 +72,8 @@ class ResearchService:
         sources = list(snapshot.sources)
         combined_events = [*_json_facts(news), *_json_facts(events)]
         macro = _json_facts(macro)
+        if not combined_events and not macro:
+            return snapshot
         if combined_events:
             sources.append(
                 SourceStamp(

@@ -79,6 +79,40 @@ class TestSubItems:
         assert int(row["passed_count"]) == 4
         assert bool(row["compat_hit_4_of_5"])
 
+    def test_strict_hit_requires_exactly_the_four_confirmed_items(self):
+        bars = random_walk_bars(52, 240)
+        result = _compute(bars)
+        expected = (
+            result["white_above_yellow"].fillna(False)
+            & result["j_below_16"].fillna(False)
+            & result["close_above_yellow"].fillna(False)
+            & result["volume_spike_2_4x"].fillna(False)
+        )
+        pd.testing.assert_series_equal(
+            result["strict_hit_4_of_4"].astype(bool),
+            expected.astype(bool),
+            check_names=False,
+        )
+
+    def test_strict_hit_does_not_depend_on_previous_close_item(self):
+        bars = random_walk_bars(73, 240)
+        result = _compute(bars)
+        strict_expected = (
+            result["white_above_yellow"].fillna(False)
+            & result["j_below_16"].fillna(False)
+            & result["close_above_yellow"].fillna(False)
+            & result["volume_spike_2_4x"].fillna(False)
+        )
+        assert (
+            result.loc[
+                result["close_not_below_previous_close"].eq(False),
+                "strict_hit_4_of_4",
+            ].astype(bool)
+            == strict_expected.loc[
+                result["close_not_below_previous_close"].eq(False)
+            ].astype(bool)
+        ).all()
+
     def test_score_in_range(self):
         bars = random_walk_bars(21, 200)
         score = _compute(bars)["score_0_100"]

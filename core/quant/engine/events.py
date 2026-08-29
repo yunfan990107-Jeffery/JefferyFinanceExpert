@@ -20,7 +20,13 @@ def next_order_id(prefix: str = "ord") -> str:
     return f"{prefix}-{_ORDER_COUNTER['value']:08d}"
 
 
-def entry_order(signal: Signal, target_date: date, quantity: int) -> OrderRequest:
+def entry_order(
+    signal: Signal,
+    target_date: date,
+    quantity: int,
+    *,
+    price_field: str = "open",
+) -> OrderRequest:
     """普通入场订单：当日未成交即失效。"""
     if signal.side != OrderSide.BUY:
         raise ValueError("entry order requires a BUY signal")
@@ -32,10 +38,18 @@ def entry_order(signal: Signal, target_date: date, quantity: int) -> OrderReques
         target_date=target_date,
         quantity=quantity,
         persistent=False,
+        reason=signal.reason,
+        price_field=price_field,
     )
 
 
-def risk_exit_order(signal: Signal, target_date: date, quantity: int) -> OrderRequest:
+def risk_exit_order(
+    signal: Signal,
+    target_date: date,
+    quantity: int,
+    *,
+    price_field: str = "open",
+) -> OrderRequest:
     """风险退出订单：保持待卖状态，直到首个允许卖出的交易日。"""
     if signal.side != OrderSide.SELL:
         raise ValueError("risk exit order requires a SELL signal")
@@ -47,6 +61,8 @@ def risk_exit_order(signal: Signal, target_date: date, quantity: int) -> OrderRe
         target_date=target_date,
         quantity=quantity,
         persistent=True,
+        reason=signal.reason,
+        price_field=price_field,
     )
 
 

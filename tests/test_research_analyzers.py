@@ -8,9 +8,9 @@ from research_snapshot_samples import make_snapshot
 def test_analyzers_run_concurrently(monkeypatch):
     from core.research_analyzers import run_analyzers
 
-    async def fake_chat(system_prompt, user_prompt, max_tokens=800, **kwargs):
+    async def fake_chat(_system_prompt, user_prompt, max_tokens=800, **kwargs):
         await asyncio.sleep(0.05)
-        dimension = system_prompt.rsplit(":", 1)[-1].split("。", 1)[0]
+        dimension = json.loads(user_prompt)["dimension"]
         return json.dumps(
             {
                 "dimension": dimension,
@@ -36,10 +36,10 @@ def test_analyzers_run_concurrently(monkeypatch):
 def test_invalid_analyzer_result_degrades_only_that_dimension(monkeypatch):
     from core.research_analyzers import run_analyzers
 
-    async def fake_chat(system_prompt, *_args, **_kwargs):
-        if ":technical。" in system_prompt:
+    async def fake_chat(_system_prompt, user_prompt, **_kwargs):
+        dimension = json.loads(user_prompt)["dimension"]
+        if dimension == "technical":
             return "not-json"
-        dimension = system_prompt.rsplit(":", 1)[-1].split("。", 1)[0]
         return json.dumps(
             {
                 "dimension": dimension,
@@ -119,3 +119,72 @@ def test_analyzer_prompt_contains_strict_output_schema(monkeypatch):
     asyncio.run(run_analyzers(make_snapshot(), []))
 
     assert all("properties" in prompt["output_schema"] for prompt in prompts)
+
+
+def test_analyzer_prompts_only_include_dimension_relevant_snapshot_data(monkeypatch):
+    from core.research_analyzers import run_analyzers
+
+    prompts = {}
+
+    async def fake_chat(_system, user, **_kwargs):
+        payload = json.loads(user)
+        prompts[payload["dimension"]] = payload["snapshot"]
+        return json.dumps(
+            {
+                "dimension": payload["dimension"],
+                "score": 50,
+                "summary": "ok",
+                "evidence": [],
+                "risks": [],
+                "details": "detail",
+            }
+        )
+
+    snapshot = make_snapshot(
+        news_events=[{"title": "示例新闻"}],
+        industry_macro={"industry": "银行", "macro": "稳健"},
+    )
+    monkeypatch.setattr("core.research_analyzers.achat", fake_chat)
+    asyncio.run(run_analyzers(snapshot, []))
+
+    assert len(prompts["technical"]["kline"]) <= 120
+    assert "fundamentals" not in prompts["technical"]
+    assert "news_events" not in prompts["technical"]
+
+    assert "fundamentals" in prompts["fundamental"]
+    assert "valuation" in prompts["fundamental"]
+    assert "kline" not in prompts["fundamental"]
+
+    assert "industry_macro" in prompts["industry_macro"]
+    assert "kline" not in prompts["industry_macro"]
+    assert "fundamentals" not in prompts["industry_macro"]
+
+    assert "news_events" in prompts["news_event"]
+    assert "kline" not in prompts["news_event"]
+    assert "fundamentals" not in prompts["news_event"]
+
+
+def test_structured_analyzers_disable_thinking_to_preserve_json_budget(monkeypatch):
+    from core.research_analyzers import run_analyzers
+
+    options = []
+
+    async def fake_chat(system_prompt, _user, **kwargs):
+        options.append(kwargs)
+        dimension = system_prompt.rsplit(":", 1)[-1].split("。", 1)[0]
+        return json.dumps(
+            {
+                "dimension": dimension,
+                "score": 50,
+                "summary": "ok",
+                "evidence": [],
+                "risks": [],
+                "details": "detail",
+            }
+        )
+
+    monkeypatch.setattr("core.research_analyzers.achat", fake_chat)
+    asyncio.run(run_analyzers(make_snapshot(), []))
+
+    assert options
+    assert all(option["thinking"] == "disabled" for option in options)

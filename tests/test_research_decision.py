@@ -83,3 +83,21 @@ def test_synthesizer_prompt_contains_report_schema(monkeypatch):
     asyncio.run(synthesize_report(snapshot, snapshot.evaluate_quality(), [], []))
 
     assert "properties" in captured["output_schema"]
+
+
+def test_synthesizer_uses_analyzer_findings_instead_of_full_kline(monkeypatch):
+    from core.research_decision import synthesize_report
+
+    captured = {}
+
+    async def valid(_system, user, **kwargs):
+        captured["payload"] = json.loads(user)
+        captured["options"] = kwargs
+        return make_report().model_dump_json()
+
+    monkeypatch.setattr("core.research_decision.achat", valid)
+    snapshot = make_snapshot()
+    asyncio.run(synthesize_report(snapshot, snapshot.evaluate_quality(), [], []))
+
+    assert "kline" not in captured["payload"]["snapshot"]
+    assert captured["options"]["thinking"] == "disabled"

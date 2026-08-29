@@ -240,6 +240,7 @@ def test_end_to_end_backtest_roundtrip(setup) -> None:
     assert report["run_id"] == run_id
     assert report["metrics"]["trade_count"] >= 1
     assert report["trades"], "expected at least one fill"
+    assert all(trade["reason"] for trade in report["trades"])
     assert len(report["equity_curve"]) == 60
     limitations = [item["id"] for item in report["limitations"]]
     assert "survivorship_bias" in limitations
@@ -279,6 +280,20 @@ def test_end_to_end_persists_store_records(setup) -> None:
     assert repository.connection.execute(
         "SELECT COUNT(*) FROM equity_curve WHERE run_id = ?", [run_id]
     ).fetchone() == (60,)
+
+
+def test_backtest_uses_pre_start_bars_only_as_factor_warmup(setup) -> None:
+    service, strategy_path, days = setup
+    start, end = days[10], days[20]
+
+    run_id = service.submit_backtest(strategy_path, start, end)
+    service.execute_backtest(run_id, strategy_path, start, end)
+    report = service.run_report(run_id)
+
+    buys = [trade for trade in report["trades"] if trade["side"] == "buy"]
+    assert buys[0]["trade_date"] == days[11].isoformat()
+    assert report["equity_curve"][0]["trade_date"] == start.isoformat()
+    assert len(report["equity_curve"]) == 11
 
 
 def test_data_status_reports_watermark(setup) -> None:

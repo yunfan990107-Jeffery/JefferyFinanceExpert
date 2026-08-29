@@ -1,0 +1,30 @@
+{
+  "strategy_id": "b1__standard",
+  "version": "2.0.0",
+  "universe": "current_mainboard_non_st",
+  "factors": [
+    {
+      "name": "zg.b1.v1",
+      "params": {}
+    }
+  ],
+  "entry": {
+    "field": "zg.b1.v1.strict_hit_4_of_4",
+    "op": "eq",
+    "value": true
+  },
+  "exit_profile": "zg_standard_v2",
+  "ranking": {
+    "field": "entry_score",
+    "direction": "desc"
+  },
+  "portfolio": {
+    "max_positions": 10,
+    "target_weight": 0.1,
+    "initial_capital": 1000000.0
+  },
+  "execution": {
+    "signal_at": "close",
+    "fill_at": "same_close"
+  }
+}

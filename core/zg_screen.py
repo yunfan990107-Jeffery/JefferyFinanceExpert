@@ -26,6 +26,65 @@ from core.zg_config import (
 
 DB = Path(__file__).resolve().parent.parent / "data" / "market_data.sqlite"
 
+MAIN_BOARD_PREFIXES = ("600", "601", "603", "605", "000", "001", "002", "003")
+MIN_SCREEN_MARKET_CAP = 20_000_000_000.0
+
+
+def is_main_board_stock(code: str, name: str = "") -> bool:
+    """Return whether a security belongs to the tradable non-ST A-share main board."""
+    normalized = str(code).strip().lower()
+    for exchange in ("sh", "sz"):
+        if normalized.startswith(exchange):
+            normalized = normalized[len(exchange):]
+            break
+    return (
+        len(normalized) == 6
+        and normalized.isdigit()
+        and normalized.startswith(MAIN_BOARD_PREFIXES)
+        and "ST" not in str(name).upper()
+    )
+
+
+def is_screening_eligible_stock(code: str, name: str, total_mv: object) -> bool:
+    """Apply the global main-board, non-ST and market-cap screening universe."""
+    try:
+        market_cap = float(total_mv)
+    except (TypeError, ValueError):
+        return False
+    return (
+        is_main_board_stock(code, name)
+        and np.isfinite(market_cap)
+        and market_cap > MIN_SCREEN_MARKET_CAP
+    )
+
+
+def _resolve_total_market_cap(code: str, frame: pd.DataFrame) -> float:
+    """Resolve total market cap from caller metadata, falling back to stock_list."""
+    try:
+        value = float(frame.attrs.get("total_mv", 0) or 0)
+    except (TypeError, ValueError):
+        value = 0.0
+    if np.isfinite(value) and value > 0:
+        return value
+
+    conn = sqlite3.connect(str(DB))
+    try:
+        row = conn.execute(
+            "SELECT total_mv FROM stock_list "
+            "WHERE REPLACE(REPLACE(REPLACE(LOWER(code),'sh',''),'sz',''),'bj','')=? "
+            "LIMIT 1",
+            (str(code).strip().lower().removeprefix("sh").removeprefix("sz"),),
+        ).fetchone()
+    except sqlite3.Error:
+        return 0.0
+    finally:
+        conn.close()
+    try:
+        value = float(row[0]) if row and row[0] is not None else 0.0
+    except (TypeError, ValueError):
+        return 0.0
+    return value if np.isfinite(value) else 0.0
+
 
 def _load_klines(code: str, days: int = 300) -> Optional[pd.DataFrame]:
     """从 daily_k 加载日K线"""
@@ -35,8 +94,11 @@ def _load_klines(code: str, days: int = 300) -> Optional[pd.DataFrame]:
             row[1] for row in conn.execute("PRAGMA table_info(daily_k)").fetchall()
         }
         columns = ["date", "open", "high", "low", "close", "volume"]
-        if "amount" in table_columns:
-            columns.append("amount")
+        columns.extend(
+            column
+            for column in ("amount", "pct_chg", "turnover")
+            if column in table_columns
+        )
         rows = conn.execute(
             f"SELECT {', '.join(columns)} FROM daily_k "
             "WHERE code=? ORDER BY date",
@@ -75,7 +137,7 @@ def _resolve_klines(
 # ═══════════════════════════════════════════════════════════════════
 
 def screen_B1(code: str, df: Optional[pd.DataFrame] = None) -> Dict:
-    """规则B1 少妇战法 — 12维模型（精简6维版，保留核心条件）"""
+    """规则B1 少妇战法 — 5条件取4通过"""
     df = _resolve_klines(code, df)
     if df is None:
         return {"hit": False, "score": 0, "details": "数据不足"}
@@ -84,32 +146,27 @@ def screen_B1(code: str, df: Optional[pd.DataFrame] = None) -> Dict:
     wl = white_line(c)
     yl = yellow_line(c)
     kdj = calc_kdj(h, l, c)
-    macd = calc_macd(c)
     j = float(kdj["J"].iloc[L])
-    k = float(kdj["K"].iloc[L])
-    d = float(kdj["D"].iloc[L])
-    dif = float(macd["DIF"].iloc[L])
-    dea = float(macd["DEA"].iloc[L])
-    avg30 = v.rolling(30, min_periods=1).mean()
-    v_ratio = float(v.iloc[L]) / float(avg30.iloc[L]) if float(avg30.iloc[L]) > 0 else 0
+    avg30 = v.rolling(30, min_periods=1).mean().replace(0, float('nan'))
+    v_ratio_series = v / avg30
+    vol_spike = (v_ratio_series.iloc[-5:].dropna() >= 2.4).any()
     yl_v = float(yl.iloc[L])
     wl_v = float(wl.iloc[L])
     close_v = float(c.iloc[L])
 
     checks = {
         "双线多头(白>黄)": wl_v > yl_v,
-        "KDJ超卖(J<13)": j < 13,
-        "MACD金叉(DIF>DEA)": dif > dea,
+        f"KDJ超卖(J<{B1_J_THRESHOLD})": j < B1_J_THRESHOLD,
         "价在黄线上方": close_v > yl_v,
-        "倍量(>2.4x)": v_ratio >= 2.4,
+        "近5日出现过倍量(>2.4x)": vol_spike,
         "阳线收盘": close_v >= float(c.iloc[L - 1]) if L >= 1 else False,
     }
     passed = sum(1 for v in checks.values() if v)
-    return {"hit": passed >= 5, "score": passed, "details": f"{passed}/6"}
+    return {"hit": passed >= 4, "score": passed, "details": f"{passed}/5"}
 
 
 def screen_Brick(code: str, df: Optional[pd.DataFrame] = None) -> Dict:
-    """形态红砖 瑜伽裤 — 砖型图绿转红 + 站上黄线"""
+    """形态红砖 瑜伽裤 — 绿转强红 + 站上黄线"""
     df = _resolve_klines(code, df)
     if df is None:
         return {"hit": False, "score": 0, "details": "数据不足"}
@@ -117,7 +174,7 @@ def screen_Brick(code: str, df: Optional[pd.DataFrame] = None) -> Dict:
     yl_v = float(yellow_line(c).iloc[-1])
     bs = brick_signal(h, l, c, yl_v)
     return {
-        "hit": bs.get("signal", False),
+        "hit": bs.get("strong", False),
         "score": round(bs.get("strength", 0) * 100, 1),
         "details": bs.get("tag", ""),
     }
@@ -251,6 +308,65 @@ def screen_PinBar(code: str, df: Optional[pd.DataFrame] = None) -> Dict:
     return {"hit": p >= 2, "score": p, "details": f"{p}/2"}
 
 
+def screen_DoubleUpFive(code: str, df: Optional[pd.DataFrame] = None) -> Dict:
+    """双上五：近期价量上穿 MA5，涨停记录仅作为信号加分。"""
+    df = _resolve_klines(code, df)
+    if df is None or len(df) < 65:
+        return {"hit": False, "score": 0, "details": "数据不足"}
+    if "turnover" not in df.columns:
+        return {"hit": False, "score": 0, "details": "换手率数据缺失"}
+
+    close = pd.to_numeric(df["close"], errors="coerce")
+    volume = pd.to_numeric(df["volume"], errors="coerce")
+    turnover = pd.to_numeric(df["turnover"], errors="coerce")
+    required_tail = pd.concat(
+        [close.tail(65), volume.tail(5), turnover.tail(5)],
+        ignore_index=True,
+    )
+    if required_tail.isna().any() or not np.isfinite(required_tail.to_numpy()).all():
+        return {"hit": False, "score": 0, "details": "关键数据缺失"}
+
+    ma5 = close.rolling(5).mean()
+    volume_ma5 = volume.rolling(5).mean()
+    turnover_ma5 = turnover.rolling(5).mean()
+    crossed_ma5 = (close > ma5) & (close.shift(1) <= ma5.shift(1))
+
+    derived_pct_chg = close.pct_change(fill_method=None) * 100
+    if "pct_chg" in df.columns:
+        reported_pct_chg = pd.to_numeric(df["pct_chg"], errors="coerce")
+        effective_pct_chg = reported_pct_chg.where(
+            np.isfinite(reported_pct_chg), derived_pct_chg
+        )
+    else:
+        effective_pct_chg = derived_pct_chg
+    total_market_cap = _resolve_total_market_cap(code, df)
+
+    hard_checks = {
+        "近5日上穿MA5": bool(crossed_ma5.tail(5).any()),
+        "当前站稳MA5": bool(close.iloc[-1] > ma5.iloc[-1]),
+        "成交量大于5日均量": bool(volume.iloc[-1] > volume_ma5.iloc[-1]),
+        "总市值大于200亿元": bool(
+            total_market_cap > MIN_SCREEN_MARKET_CAP
+        ),
+        "换手率大于5%且高于5日均值": bool(
+            turnover.iloc[-1] > 5.0 and turnover.iloc[-1] > turnover_ma5.iloc[-1]
+        ),
+    }
+    limit_up_bonus = bool((effective_pct_chg.tail(10) >= 9.8).any())
+    checks = {
+        **hard_checks,
+        "近10日出现涨停（加分）": limit_up_bonus,
+    }
+    hard_passed = sum(hard_checks.values())
+    bonus_score = int(limit_up_bonus)
+    return {
+        "hit": hard_passed == len(hard_checks),
+        "score": hard_passed + bonus_score,
+        "details": f"{hard_passed}/{len(hard_checks)} · 涨停加分 {bonus_score}/1",
+        "checks": checks,
+    }
+
+
 # ═══════════════════════════════════════════════════════════════════
 # 注册表
 # ═══════════════════════════════════════════════════════════════════
@@ -259,8 +375,7 @@ SCREENERS: Dict[str, callable] = {
     "B1": screen_B1,
     "红砖": screen_Brick,
     "B1宽松": screen_B1_Loose,
-    "周线B1": screen_WeeklyB1,
     "B2": screen_B2,
-    "Tepu": screen_Tepu,
     "单针": screen_PinBar,
+    "双上五": screen_DoubleUpFive,
 }

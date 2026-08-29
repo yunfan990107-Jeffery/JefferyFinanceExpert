@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import date
 
+import pandas as pd
 import pytest
 
 from core.quant.contracts import OrderRequest, OrderSide, OrderStatus, RejectReason
@@ -31,6 +32,23 @@ def _entry_provider(buy_date: date, code="600000.SH", qty=100):
 
 
 class TestEngineLifecycle:
+    def test_market_view_build_avoids_dataframe_iterrows(self, monkeypatch):
+        bars = make_bars(["600000.SH", "000001.SZ"], 10)
+
+        def fail_iterrows(*args, **kwargs):
+            raise AssertionError("MarketView must not materialize every bar via iterrows")
+
+        monkeypatch.setattr(pd.DataFrame, "iterrows", fail_iterrows)
+
+        engine = BacktestEngine(bars, 1_000_000)
+
+        first_date = bars["trade_date"].min()
+        assert engine.market.bar(first_date, "600000.SH")["ts_code"] == "600000.SH"
+        assert set(engine.market.close_prices(first_date)) == {
+            "600000.SH",
+            "000001.SZ",
+        }
+
     def test_signal_at_t_fills_at_t_plus_one(self):
         bars = make_bars(["600000.SH"], 30)
         buy_date = bars["trade_date"].unique()[5]
@@ -42,6 +60,88 @@ class TestEngineLifecycle:
         # 信号在 buy_date（索引 5）收盘生成，撮合在下一交易日（索引 6）。
         expected_fill_date = bars["trade_date"].unique()[6]
         assert fills[0].trade_date == expected_fill_date
+
+    def test_same_close_order_fills_on_signal_date(self):
+        bars = make_bars(["600000.SH"], 30)
+        buy_date = bars["trade_date"].unique()[5]
+
+        def provider(trade_date, portfolio, market):
+            if trade_date != buy_date:
+                return []
+            return [
+                OrderRequest(
+                    order_id="same-close-entry",
+                    ts_code="600000.SH",
+                    side=OrderSide.BUY,
+                    signal_date=trade_date,
+                    target_date=trade_date,
+                    quantity=100,
+                    price_field="close",
+                )
+            ]
+
+        result = BacktestEngine(bars, 1_000_000).run(provider)
+        assert len(result.fills) == 1
+        assert result.fills[0].trade_date == buy_date
+        signal_bar = bars.loc[
+            (bars["ts_code"] == "600000.SH")
+            & (bars["trade_date"] == buy_date)
+        ].iloc[0]
+        assert result.fills[0].price == pytest.approx(signal_bar["close"])
+
+    def test_same_close_fill_is_reflected_in_that_days_equity(self):
+        bars = make_bars(["600000.SH"], 30)
+        buy_date = bars["trade_date"].unique()[5]
+        result = BacktestEngine(bars, 1_000_000).run(
+            lambda trade_date, portfolio, market: [
+                OrderRequest(
+                    order_id="same-close-entry",
+                    ts_code="600000.SH",
+                    side=OrderSide.BUY,
+                    signal_date=trade_date,
+                    target_date=trade_date,
+                    quantity=100,
+                    price_field="close",
+                )
+            ] if trade_date == buy_date else []
+        )
+        row = result.equity_curve.loc[
+            result.equity_curve["trade_date"] == buy_date
+        ].iloc[0]
+        assert row["cash"] < 1_000_000
+
+    def test_continuous_price_basis_avoids_false_corporate_action_loss(self):
+        bars = make_bars(["600000.SH"], 5)
+        dates = bars["trade_date"].unique()
+        bars.loc[bars["trade_date"] >= dates[2], ["open", "high", "low", "close"]] /= 2.0
+        bars["continuous_open"] = bars["open"]
+        bars["continuous_close"] = 10.0
+
+        def provider(trade_date, portfolio, market):
+            if trade_date != dates[1]:
+                return []
+            return [
+                OrderRequest(
+                    order_id="adjusted-entry",
+                    ts_code="600000.SH",
+                    side=OrderSide.BUY,
+                    signal_date=trade_date,
+                    target_date=trade_date,
+                    quantity=100,
+                    price_field="continuous_close",
+                )
+            ]
+
+        result = BacktestEngine(
+            bars, 1_000_000, valuation_field="continuous_close"
+        ).run(provider)
+        before = result.equity_curve.loc[
+            result.equity_curve["trade_date"] == dates[1], "equity"
+        ].iloc[0]
+        after = result.equity_curve.loc[
+            result.equity_curve["trade_date"] == dates[2], "equity"
+        ].iloc[0]
+        assert after == pytest.approx(before)
 
     def test_equity_curve_length_matches_trading_days(self):
         bars = make_bars(["600000.SH", "000001.SZ"], 40)

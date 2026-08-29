@@ -40,6 +40,14 @@ from core.quant.strategy.evaluator import (
 )
 from core.quant.strategy.loader import load_strategy, run_identity
 from core.quant.strategy.models import StrategySpec
+from core.quant.strategy.zg_exit import (
+    BRICK_EXIT_DEFAULTS,
+    BRICK_ULTRASHORT_V2_DEFAULTS,
+    STANDARD_EXIT_V2_DEFAULTS,
+    SWING_EXIT_DEFAULTS,
+    ExitAction,
+    ZGExitRules,
+)
 
 # 导入即注册内置因子。
 from core.quant import factors  # noqa: F401
@@ -58,6 +66,10 @@ DEFAULT_EXIT_PARAMS: dict[str, dict[str, Any]] = {
     },
     "brick_reversal_v1": {},
     "ma5_failure_v1": {"ma5_break_days": 2},
+    "zg_swing_v1": SWING_EXIT_DEFAULTS,
+    "zg_brick_v1": BRICK_EXIT_DEFAULTS,
+    "zg_standard_v2": STANDARD_EXIT_V2_DEFAULTS,
+    "zg_brick_ultrashort_v2": BRICK_ULTRASHORT_V2_DEFAULTS,
 }
 
 
@@ -70,6 +82,8 @@ class _ExitRules:
         signal_frame: pd.DataFrame,
         bars: pd.DataFrame,
         params: Mapping[str, Any] | None = None,
+        zg_frames: Mapping[str, pd.DataFrame] | None = None,
+        brick_signals: pd.DataFrame | None = None,
     ) -> None:
         self._profile = spec.exit_profile
         self._params = dict(
@@ -108,12 +122,39 @@ class _ExitRules:
                     if value:
                         self._brick_flags.add((ts_code, trade_date))
 
-        self._bars_by_code: dict[str, pd.DataFrame] = {
-            code: frame.sort_values("trade_date").reset_index(drop=True)
-            for code, frame in bars.groupby("ts_code", sort=False)
+        zg_profiles = {
+            "zg_swing_v1",
+            "zg_brick_v1",
+            "zg_standard_v2",
+            "zg_brick_ultrashort_v2",
         }
+        self._bars_by_code: dict[str, pd.DataFrame] = (
+            {}
+            if self._profile in zg_profiles
+            else {
+                code: frame.sort_values("trade_date").reset_index(drop=True)
+                for code, frame in bars.groupby("ts_code", sort=False)
+            }
+        )
         self._ma_cache: dict[tuple[str, int], pd.Series] = {}
         self._peak: dict[str, float] = {}
+        self._zg_rules = (
+            ZGExitRules(
+                self._profile,
+                signal_frame,
+                bars,
+                self._params,
+                prepared_frames=zg_frames,
+                prepared_brick_signals=brick_signals,
+                economic_close_field=(
+                    "continuous_close"
+                    if spec.execution.fill_at == "same_close"
+                    else "close"
+                ),
+            )
+            if self._profile in zg_profiles
+            else None
+        )
 
     def should_exit(
         self,
@@ -121,9 +162,11 @@ class _ExitRules:
         trade_date: date,
         position: Position,
         bar: pd.Series,
-    ) -> str | None:
+    ) -> str | ExitAction | None:
         if (ts_code, trade_date) in self._exit_flags:
             return "exit_condition"
+        if self._zg_rules is not None:
+            return self._zg_rules.should_exit(ts_code, trade_date, position, bar)
         if self._profile == "trend_risk_v1":
             return self._trend_risk(ts_code, trade_date, position, bar)
         if self._profile == "brick_reversal_v1":
@@ -258,6 +301,16 @@ class _SignalExecutor:
             spec.portfolio.target_weight if spec.portfolio is not None else 0.1
         )
         self._lot_size = cost_model.lot_size
+        self._price_field = (
+            "continuous_close"
+            if spec.execution.fill_at == "same_close"
+            else "open"
+        )
+        self._valuation_field = (
+            "continuous_close"
+            if spec.execution.fill_at == "same_close"
+            else "close"
+        )
 
         entry_signal = evaluate_entry(spec, signal_frame)
         work = signal_frame.assign(
@@ -277,6 +330,7 @@ class _SignalExecutor:
             else [0.0] * len(work)
         )
         self._candidates: dict[date, list[tuple[str, float]]] = defaultdict(list)
+        self._pending_exit_shares: dict[str, int] = {}
         for trade_date, ts_code, score in zip(
             work["trade_date"], work["ts_code"], scores
         ):
@@ -290,13 +344,28 @@ class _SignalExecutor:
         orders: list[OrderRequest] = []
 
         for ts_code, position in list(portfolio.positions.items()):
-            if position.shares <= 0 or position.locked_shares > 0:
+            if position.shares <= 0:
+                self._pending_exit_shares.pop(ts_code, None)
+                continue
+            pending_shares = self._pending_exit_shares.get(ts_code)
+            if pending_shares is not None:
+                if pending_shares == position.shares:
+                    continue
+                self._pending_exit_shares.pop(ts_code, None)
+            if position.locked_shares > 0:
                 continue
             bar = market.bar(trade_date, ts_code)
             if bar is None:
                 continue
             reason = self._exit_rules.should_exit(ts_code, trade_date, position, bar)
             if reason is not None:
+                action = reason if isinstance(reason, ExitAction) else ExitAction(reason)
+                raw_quantity = int(position.shares * action.fraction)
+                quantity = (raw_quantity // self._lot_size) * self._lot_size
+                if action.fraction >= 1.0:
+                    quantity = position.shares
+                elif quantity <= 0:
+                    quantity = position.shares
                 orders.append(
                     risk_exit_order(
                         Signal(
@@ -304,14 +373,18 @@ class _SignalExecutor:
                             signal_date=trade_date,
                             side=OrderSide.SELL,
                             score=0.0,
-                            reason=reason,
+                            reason=action.reason,
                         ),
                         trade_date,
-                        position.shares,
+                        quantity,
+                        price_field=self._price_field,
                     )
                 )
+                self._pending_exit_shares[ts_code] = position.shares
 
-        close_prices = market.close_prices(trade_date)
+        close_prices = market.close_prices(
+            trade_date, self._valuation_field
+        )
         equity = portfolio.equity(close_prices)
         held = sum(
             1 for position in portfolio.positions.values() if position.shares > 0
@@ -326,7 +399,10 @@ class _SignalExecutor:
             if bar is None or not bool(bar.get("is_entry_eligible", False)):
                 continue
             quantity = shares_for_target(
-                equity, self._target_weight, float(bar["close"]), self._lot_size
+                equity,
+                self._target_weight,
+                float(bar[self._valuation_field]),
+                self._lot_size,
             )
             if quantity <= 0:
                 continue
@@ -341,6 +417,7 @@ class _SignalExecutor:
                     ),
                     trade_date,
                     quantity,
+                    price_field=self._price_field,
                 )
             )
             held += 1
@@ -448,8 +525,14 @@ class QuantService:
         try:
             spec = load_strategy(strategy_path)
             repository = self._ensure_repository()
-            bars = repository.load_standard_bars(start, end)
-            signal_frame = build_signal_frame(spec, bars)
+            warmup_start = _factor_warmup_start(repository, spec, start)
+            factor_bars = repository.load_standard_bars(warmup_start, end)
+            bars = factor_bars[factor_bars["trade_date"] >= start].copy()
+            signal_frame = build_signal_frame(
+                spec,
+                factor_bars,
+                cache_dir=self._settings.db_path.parent / "factor_cache",
+            )
 
             initial_capital = (
                 spec.portfolio.initial_capital
@@ -457,9 +540,19 @@ class QuantService:
                 else DEFAULT_INITIAL_CAPITAL
             )
             cost_model = CostModel.load_defaults()
-            exit_rules = _ExitRules(spec, signal_frame, bars)
+            exit_rules = _ExitRules(spec, signal_frame, factor_bars)
             executor = _SignalExecutor(spec, signal_frame, exit_rules, cost_model)
-            engine = BacktestEngine(bars, initial_capital, cost_model)
+            valuation_field = (
+                "continuous_close"
+                if spec.execution.fill_at == "same_close"
+                else "close"
+            )
+            engine = BacktestEngine(
+                bars,
+                initial_capital,
+                cost_model,
+                valuation_field=valuation_field,
+            )
             result = engine.run(executor)
 
             metrics = compute_metrics(
@@ -503,6 +596,7 @@ class QuantService:
                     "stamp_duty": fill.stamp_duty,
                     "transfer_fee": fill.transfer_fee,
                     "slippage": fill.slippage,
+                    "reason": fill.reason,
                 }
                 for fill in result.fills
             ],
@@ -536,6 +630,7 @@ class QuantService:
             reject_reasons=result.reject_counts,
             sample_start=start.isoformat(),
             sample_end=end.isoformat(),
+            fill_at=spec.execution.fill_at,
         )
         payload = {
             **report,
@@ -547,6 +642,7 @@ class QuantService:
                     "trade_date": fill.trade_date.isoformat(),
                     "quantity": fill.quantity,
                     "price": fill.price,
+                    "reason": fill.reason,
                 }
                 for fill in result.fills
             ],
@@ -770,6 +866,32 @@ class QuantService:
         return pd.Series(
             frame["close"].to_numpy(), index=pd.to_datetime(frame["trade_date"])
         )
+
+
+def _factor_warmup_start(
+    repository, spec: StrategySpec, start: date
+) -> date:
+    """Return the earliest prior session needed by declared factors."""
+    from core.quant.factors.registry import resolve
+
+    sessions = max(
+        (
+            resolve(ref.name, ref.version).min_lookback
+            for ref in spec.factors
+        ),
+        default=0,
+    )
+    if sessions <= 0:
+        return start
+    if not hasattr(repository, "load_trade_dates"):
+        return start
+    search_start = start - dt.timedelta(days=max(730, sessions * 4))
+    prior_dates = repository.load_trade_dates(
+        search_start, start - dt.timedelta(days=1)
+    )
+    if not prior_dates:
+        return start
+    return prior_dates[-sessions] if len(prior_dates) >= sessions else prior_dates[0]
 
 
 def _reset_order_counter() -> None:

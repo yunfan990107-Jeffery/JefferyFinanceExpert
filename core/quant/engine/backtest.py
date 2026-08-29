@@ -39,28 +39,52 @@ _FATAL_REJECT_REASONS = frozenset(
 
 
 class MarketView:
-    """按日组织的行情视图：date -> ts_code -> 行(Series)。"""
+    """按日组织的行情视图。
+
+    行情保留为一个按 ``(trade_date, ts_code)`` 排序的 MultiIndex
+    DataFrame。旧实现把每一行都通过 ``iterrows`` 转成独立 Series，百万行
+    数据会产生大量 Python 对象；这里只在真实查价时才生成单行 Series。
+    """
 
     def __init__(self) -> None:
-        self._by_date: dict[date, dict[str, pd.Series]] = {}
+        self._bars = pd.DataFrame()
+        self._close_cache: dict[tuple[date, str], dict[str, float]] = {}
         self.dates: list[date] = []
 
     @classmethod
     def from_records(cls, bars: pd.DataFrame) -> "MarketView":
         view = cls()
-        for _, row in bars.iterrows():
-            view._by_date.setdefault(row["trade_date"], {})[row["ts_code"]] = row
-        view.dates = sorted(view._by_date)
+        if bars.empty:
+            return view
+        view._bars = bars.set_index(
+            ["trade_date", "ts_code"], drop=False
+        ).sort_index(kind="stable")
+        view.dates = list(
+            view._bars.index.get_level_values("trade_date").unique()
+        )
         return view
 
     def bar(self, trade_date: date, ts_code: str) -> pd.Series | None:
-        return self._by_date.get(trade_date, {}).get(ts_code)
+        try:
+            return self._bars.loc[(trade_date, ts_code)]
+        except KeyError:
+            return None
 
-    def close_prices(self, trade_date: date) -> dict[str, float]:
-        return {
-            ts_code: float(row["close"])
-            for ts_code, row in self._by_date.get(trade_date, {}).items()
-        }
+    def close_prices(
+        self, trade_date: date, field: str = "close"
+    ) -> dict[str, float]:
+        cache_key = (trade_date, field)
+        cached = self._close_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        try:
+            daily = self._bars.xs(trade_date, level="trade_date")
+        except KeyError:
+            return {}
+        closes = daily[field].astype(float)
+        result = dict(zip(closes.index, closes.to_numpy()))
+        self._close_cache[cache_key] = result
+        return result
 
 
 @dataclass
@@ -95,11 +119,13 @@ class BacktestEngine:
         bars: pd.DataFrame,
         initial_capital: float,
         cost_model: CostModel | None = None,
+        valuation_field: str = "close",
     ):
         self.market = MarketView.from_records(bars)
         self.cost_model = cost_model if cost_model is not None else CostModel()
         self.broker = Broker(self.cost_model)
         self.initial_capital = initial_capital
+        self.valuation_field = valuation_field
 
     def run(self, signal_provider: SignalProvider) -> BacktestResult:
         portfolio = Portfolio(initial_capital=self.initial_capital)
@@ -110,6 +136,7 @@ class BacktestEngine:
         equity_rows: list[dict] = []
         pending_entries: list[OrderRequest] = []
         persistent_exits: list[OrderRequest] = []
+        persistent_close_exits: list[OrderRequest] = []
         dates = self.market.dates
 
         for day_index, trade_date in enumerate(dates):
@@ -123,7 +150,41 @@ class BacktestEngine:
                 pending_entries, trade_date, portfolio, result
             )
 
-            close_prices = self.market.close_prices(trade_date)
+            new_orders = signal_provider(trade_date, portfolio, self.market)
+            close_exits: list[OrderRequest] = []
+            close_entries: list[OrderRequest] = []
+            next_date = dates[day_index + 1] if day_index + 1 < len(dates) else None
+            for order in new_orders:
+                if order.price_field.endswith("close"):
+                    order = self._retarget(order, trade_date)
+                    result.orders.append(order)
+                    if order.side.value == "sell":
+                        close_exits.append(order)
+                    else:
+                        close_entries.append(order)
+                    continue
+                if next_date is None:
+                    continue
+                order = self._retarget(order, next_date)
+                result.orders.append(order)
+                if order.persistent:
+                    persistent_exits.append(order)
+                else:
+                    pending_entries.append(order)
+
+            persistent_close_exits = self._process_orders(
+                persistent_close_exits + close_exits,
+                trade_date,
+                portfolio,
+                result,
+            )
+            self._process_orders(
+                close_entries, trade_date, portfolio, result
+            )
+
+            close_prices = self.market.close_prices(
+                trade_date, self.valuation_field
+            )
             equity_rows.append(
                 {
                     "trade_date": trade_date,
@@ -132,17 +193,6 @@ class BacktestEngine:
                     "equity": portfolio.equity(close_prices),
                 }
             )
-
-            if day_index + 1 < len(dates):
-                next_date = dates[day_index + 1]
-                new_orders = signal_provider(trade_date, portfolio, self.market)
-                for order in new_orders:
-                    order = self._retarget(order, next_date)
-                    result.orders.append(order)
-                    if order.persistent:
-                        persistent_exits.append(order)
-                    else:
-                        pending_entries.append(order)
 
         result.equity_curve = equity_frame(equity_rows)
         return result
@@ -178,4 +228,6 @@ class BacktestEngine:
             target_date=target_date,
             quantity=order.quantity,
             persistent=order.persistent,
+            reason=order.reason,
+            price_field=order.price_field,
         )

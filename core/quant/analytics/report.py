@@ -48,6 +48,7 @@ def build_report(
     reject_reasons: Mapping[str, int],
     sample_start: str,
     sample_end: str,
+    fill_at: str = "next_open",
 ) -> dict[str, Any]:
     """组装结构化报告字典。"""
     return {
@@ -66,8 +67,21 @@ def build_report(
         },
         "metrics": {k: _json_safe(v) for k, v in metrics.items()},
         "reject_reasons": dict(reject_reasons),
-        "limitations": _LIMITATIONS,
+        "limitations": _limitations_for(fill_at),
     }
+
+
+def _limitations_for(fill_at: str) -> list[dict[str, str]]:
+    limitations = [dict(item) for item in _LIMITATIONS]
+    fill_item = next(
+        item for item in limitations if item["id"] == "daily_bar_fill_model"
+    )
+    if fill_at == "same_close":
+        fill_item["statement"] = (
+            "信号在 t 日收盘确认并按当日收盘价模拟成交；日线无法还原尾盘盘口、"
+            "涨跌停队列与实际冲击成本，该口径可能高估可成交性。"
+        )
+    return limitations
 
 
 def _json_safe(value: Any) -> Any:

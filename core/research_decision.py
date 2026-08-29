@@ -166,14 +166,22 @@ async def synthesize_report(
     analyzer_results: list[AnalyzerResult],
 ) -> ResearchReport:
     system_prompt = (
-        "你是A股多周期综合决策引擎。基于给定事实生成严格 ResearchReport JSON。"
-        "短中长期分别动态加权；每个买卖点必须包含价格区间、触发条件、证据、"
-        "仓位和失效条件。不得补造事实。\n\n"
-        f"反方要求：{load_role('devil_advocate.md')}\n\n"
-        f"风险要求：{load_role('risk_control.md')}"
+        "你是A股多周期综合决策引擎。基于四个维度分析器的结论、Z哥战法信号和数据质量审核结果，"
+        "生成严格 ResearchReport JSON。\n\n"
+        "## 多周期权重（自动应用，不需要你计算）\n"
+        f"{json.dumps(DEFAULT_WEIGHTS, ensure_ascii=False, indent=2)}\n\n"
+        "## 规则\n"
+        "- 不得编造分析器未提及的事实或数据\n"
+        "- 每个买卖点必须包含：价格区间、触发条件、证据（引用哪个分析器的哪个结论）、"
+        "仓位变动%、失效条件\n"
+        "- 短/中/长期的置信度必须独立评估\n"
+        "- 反方观点和风险评估必须整合到报告各周期中\n\n"
+        "## 反方论证与风险控制要求\n"
+        f"{load_role('devil_advocate.md')}\n\n"
+        f"{load_role('risk_control.md')}"
     )
     user_payload = {
-        "snapshot": snapshot.model_dump(mode="json"),
+        "snapshot": snapshot.model_dump(mode="json", exclude={"kline"}),
         "quality_gate": gate.model_dump(mode="json"),
         "z_ge_signals": [signal.model_dump(mode="json") for signal in signals],
         "analyzers": [result.model_dump(mode="json") for result in analyzer_results],
@@ -185,6 +193,7 @@ async def synthesize_report(
         json.dumps(user_payload, ensure_ascii=False),
         max_tokens=6000,
         json_mode=True,
+        thinking="disabled",
     )
     try:
         report = ResearchReport.model_validate_json(_clean_json_fence(raw))

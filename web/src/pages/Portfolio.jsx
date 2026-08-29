@@ -4,10 +4,11 @@ import ChartDataLabels from 'chartjs-plugin-datalabels';
 import { apiFetch } from '../api';
 import Stat from '../components/Stat';
 import Tag from '../components/Tag';
+import WatchToggleButton from '../components/WatchToggleButton';
 
 
 const inputStyle = { background: 'var(--surface-solid)', border: '1px solid var(--border-strong)', color: 'var(--text)', padding: '10px 13px', borderRadius: 5, fontSize: 15, flex: 1 };
-const defaultTypes = ['股票', '基金', '债券', '黄金', '现金及存款'];
+const defaultTypes = ['股票', 'ETF', '基金', '债券', '黄金', '现金及存款'];
 
 export default function Portfolio() {
   const [data, setData] = useState(null);
@@ -16,6 +17,9 @@ export default function Portfolio() {
   const [tagPool, setTagPool] = useState({});
   const [curveData, setCurveData] = useState([]);
   const [showTagEdit, setShowTagEdit] = useState(false);
+  const [page, setPage] = useState(1);
+  const [editingCell, setEditingCell] = useState(null); // {id, field, value}
+  const [editValue, setEditValue] = useState('');
   const [searchQ, setSearchQ] = useState('');
   const [suggestions, setSuggestions] = useState([]);
   const [formCode, setFormCode] = useState('');
@@ -68,7 +72,7 @@ export default function Portfolio() {
   useEffect(() => {
     if (!data?.positions?.length) return;
     const levels = {
-      L1: { key: 'type', label: 'L1 大类', colors: { '股票':'#2563EB','基金':'#3B82F6','黄金':'#D97706','债券':'#059669','现金及存款':'#64748B' } },
+      L1: { key: 'type', label: 'L1 大类', colors: { '股票':'#DC2626','ETF':'#7C3AED','基金':'#2563EB','黄金':'#D97706','债券':'#059669','现金及存款':'#64748B' } },
       L2: { key: 'category', label: 'L2 地域', colors: { '境内':'#3B82F6','境外':'#F59E0B' } },
       L3: { key: 'tag2', label: 'L3 策略', colors: { '成长':'#EF4444','价值':'#3B82F6','红利':'#059669','平衡':'#8B5CF6' } },
       L4: { key: 'tag3', label: 'L4 行业', colors: { '半导体':'#3B82F6','白酒':'#EF4444','新能源':'#10B981','AI':'#8B5CF6','医药':'#EC4899','消费':'#F59E0B' } },
@@ -91,7 +95,7 @@ export default function Portfolio() {
           responsive: true, maintainAspectRatio: true, cutout: '55%',
           plugins: {
             legend: { display: false },
-            tooltip: { callbacks: { label: ctx => `${ctx.label}: ${(ctx.raw/total*100).toFixed(1)}% (¥${(ctx.raw/10000).toFixed(1)}万)` } },
+            tooltip: { position: 'nearest', callbacks: { label: ctx => `${ctx.label}: ${(ctx.raw/total*100).toFixed(1)}% (¥${(ctx.raw/10000).toFixed(1)}万)` } },
             datalabels: {
               color: '#fff',
               font: { size: 10, weight: 'bold' },
@@ -133,6 +137,48 @@ export default function Portfolio() {
 
   const doDelete = async (id) => { if (!confirm('确认删除？')) return; await apiFetch('/api/portfolio/' + id, { method: 'DELETE' }); load(); };
 
+  // Inline editing
+  const startEdit = (id, field, currentValue) => {
+    setEditingCell({ id, field });
+    setEditValue(String(currentValue || ''));
+  };
+  const saveEdit = async () => {
+    if (!editingCell) return;
+    const { id, field } = editingCell;
+    const val = parseFloat(editValue) || 0;
+    if (field === 'cost') {
+      await apiFetch('/api/portfolio/adjust/' + id, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'update', field: 'cost', value: val }),
+      });
+    } else if (field === 'quantity') {
+      await apiFetch('/api/portfolio/adjust/' + id, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'update', field: 'quantity', value: val }),
+      });
+    }
+    setEditingCell(null);
+    load();
+  };
+
+  const EditableCell = ({ id, field, value, format, style }) => {
+    if (editingCell?.id === id && editingCell?.field === field) {
+      return (
+        <td style={{ padding: 0 }}>
+          <input value={editValue} onChange={e => setEditValue(e.target.value)}
+            onBlur={saveEdit} onKeyDown={e => e.key === 'Enter' && saveEdit()}
+            autoFocus
+            style={{ width: '100%', padding: '6px 10px', border: '2px solid var(--primary)', borderRadius: 4, fontSize: 13, fontFamily: 'var(--font-mono)', outline: 'none', background: 'var(--surface)' }} />
+        </td>
+      );
+    }
+    return (
+      <td onClick={() => startEdit(id, field, value)} style={{ ...style, cursor: 'pointer' }}>
+        {format ? format(value) : (value || '—')}
+      </td>
+    );
+  };
+
   // Search
   const doSearch = async (q) => {
     if (!q || q.length < 1) { setSuggestions([]); return; }
@@ -153,6 +199,9 @@ export default function Portfolio() {
   const addTag = (lv) => { setTagPool(p => { const n = { L2: [...(p.L2 || [])], L3: [...(p.L3 || [])], L4: [...(p.L4 || [])] }; n[lv].push(''); return n; }); };
   const delTag = (lv, i) => { setTagPool(p => { const n = { L2: [...(p.L2 || [])], L3: [...(p.L3 || [])], L4: [...(p.L4 || [])] }; n[lv].splice(i, 1); return n; }); };
 
+  // Reset page when filter changes
+  useEffect(() => { setPage(1); }, [typeFilter]);
+
   if (!data) return <div style={{ padding: 40, color: 'var(--muted)' }}>加载中…</div>;
 
   const s = data.summary || {};
@@ -162,6 +211,21 @@ export default function Portfolio() {
   const types = ['全部', ...allTypes];
   const filtered = typeFilter === '全部' ? positions : positions.filter(p => p.type === typeFilter);
 
+  // Group by type
+  const grouped = {};
+  filtered.forEach(p => {
+    const t = p.type || '其他';
+    if (!grouped[t]) grouped[t] = [];
+    grouped[t].push(p);
+  });
+  const groupKeys = Object.keys(grouped).sort();
+
+  // Pagination: flatten all rows, slice by page
+  const PAGE_SIZE = 10;
+  const allRows = [];
+  groupKeys.forEach(k => allRows.push(...grouped[k]));
+  const totalPages = Math.max(1, Math.ceil(allRows.length / PAGE_SIZE));
+  const pageRows = allRows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
   const renderRow = (p) => (
     <tr key={p.id}>
       <td style={{ padding: '6px 10px' }}>
@@ -205,6 +269,9 @@ export default function Portfolio() {
             <Stat label="总成本" val={'¥' + ((s.total_cost || 0) / 10000).toFixed(1) + '万'} />
             <Stat label="累计盈亏" val={(s.total_pnl >= 0 ? '+' : '') + '¥' + Math.abs(s.total_pnl || 0).toLocaleString()} color={s.total_pnl >= 0 ? 'var(--up)' : 'var(--down)'} />
           </div>
+          <div style={{ fontSize: 11, color: 'var(--muted)', marginBottom: 6 }}>
+            持仓市值回溯（按当前份额，不代表历史收益率）
+          </div>
           <div style={{ height: 180 }}><canvas ref={curveRef} /></div>
         </div>
 
@@ -225,7 +292,7 @@ export default function Portfolio() {
             ].map(([lv, label]) => (
               <div key={lv} style={{ textAlign: 'center' }}>
                 <div style={{ fontSize: 11, color: 'var(--muted)', marginBottom: 4 }}>{label}</div>
-                <div style={{ width: 130, height: 130, margin: '0 auto' }}><canvas ref={donutRefs[lv]} /></div>
+                <div style={{ width: 130, height: 130, margin: '0 auto', overflow: 'visible' }}><canvas ref={donutRefs[lv]} /></div>
               </div>
             ))}
           </div>
@@ -263,10 +330,8 @@ export default function Portfolio() {
         </div>
       )}
 
-      {/* ── Row 2: 当前持仓 + 新增 ── */}
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14, marginBottom: 14 }}>
-        {/* 当前持仓 */}
-        <div className="card">
+      {/* ── Row 2: 当前持仓 ── */}
+      <div className="card" style={{ marginBottom: 14 }}>
           <div className="card-title">当前持仓</div>
           <div style={{ display: 'flex', gap: 6, marginBottom: 12, flexWrap: 'wrap' }}>
             {types.map(t => {
@@ -283,93 +348,103 @@ export default function Portfolio() {
             })}
           </div>
 
-          <table style={{ width: '100%', fontSize: 15 }}>
-            <thead>
-              <tr style={{ color: 'var(--muted)', textAlign: 'left', fontSize: 12 }}>
-                <th style={{ padding: '6px 10px', fontWeight: 500 }}>标签</th>
-                <th style={{ padding: '6px 10px', fontWeight: 500 }}>标的</th>
-                <th style={{ padding: '6px 10px', fontWeight: 500 }}>成本</th>
-                <th style={{ padding: '6px 10px', fontWeight: 500 }}>持仓</th>
-                <th style={{ padding: '6px 10px', fontWeight: 500 }}>现价</th>
-                <th style={{ padding: '6px 10px', fontWeight: 500 }}>市值</th>
-                <th style={{ padding: '6px 10px', fontWeight: 500 }}>盈亏</th>
-                <th style={{ padding: '6px 10px', fontWeight: 500 }}>日涨跌</th>
-                <th style={{ padding: '6px 10px', fontWeight: 500 }}></th>
-              </tr>
-            </thead>
-            <tbody>{filtered.map(renderRow)}</tbody>
-          </table>
-        </div>
-
-        {/* 新增持仓 + 持仓预期 */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          {/* 新增持仓 */}
-          <div className="card">
-            <div className="card-title">新增持仓</div>
-            <form onSubmit={doAdd} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <datalist id="type-list">{defaultTypes.map(t => <option key={t} value={t} />)}</datalist>
-              <datalist id="cat-list">{(tagPool.L2 || []).map(t => <option key={t} value={t} />)}</datalist>
-              <datalist id="tag2-list">{(tagPool.L3 || []).map(t => <option key={t} value={t} />)}</datalist>
-              <datalist id="tag3-list">{(tagPool.L4 || []).map(t => <option key={t} value={t} />)}</datalist>
-
-              {/* Search + code */}
-              <div style={{ position: 'relative' }}>
-                <input value={searchQ} onChange={e => { setSearchQ(e.target.value); doSearch(e.target.value); }}
-                  placeholder="搜索代码/名称 如 600519" style={{ ...inputStyle, width: '100%' }} />
-                {suggestions.length > 0 && (
-                  <div style={{ position: 'absolute', top: '100%', left: 0, right: 0, zIndex: 50, background: 'var(--surface)', border: '1px solid var(--border-strong)', borderRadius: 5, maxHeight: 180, overflow: 'auto' }}>
-                    {suggestions.map(s => (
-                      <div key={s.code} onClick={() => selectStock(s)} style={{ padding: '7px 10px', cursor: 'pointer', fontSize: 14, borderBottom: '1px solid var(--border)' }}>
-                        <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--primary)', marginRight: 8 }}>{s.code}</span>
-                        <span>{s.name}</span>
-                        <span style={{ float: 'right', color: 'var(--muted)', fontFamily: 'var(--font-mono)', fontSize: 12 }}>{s.close ? '¥' + s.close.toFixed(2) : ''}</span>
-                      </div>
+          {/* Grouped sub-tables */}
+          {groupKeys.map(gk => {
+            const rows = grouped[gk];
+            const isCash = gk === '现金及存款';
+            const gmv = rows.reduce((sum, p) => sum + (p.market_value || 0), 0);
+            return (
+              <div key={gk} style={{ marginBottom: 10 }}>
+                <div style={{ fontSize: 14, color: 'var(--amber)', marginBottom: 6, fontWeight: 600 }}>
+                  ▸ {gk} ({rows.length}笔 · ¥{(gmv/10000).toFixed(1)}万)
+                </div>
+                <table style={{ width: '100%', fontSize: 15 }}>
+                  <thead>
+                    <tr style={{ color: 'var(--muted)', textAlign: 'left', fontSize: 12 }}>
+                      {isCash ? (
+                        <>
+                          <th style={{ padding: '6px 10px', fontWeight: 500 }}>名称</th>
+                          <th style={{ padding: '6px 10px', fontWeight: 500 }}>标签</th>
+                          <th style={{ padding: '6px 10px', fontWeight: 500 }}>金额</th>
+                          <th style={{ padding: '6px 10px', fontWeight: 500 }}></th>
+                        </>
+                      ) : (
+                        <>
+                          <th style={{ padding: '6px 10px', fontWeight: 500 }}>标签</th>
+                          <th style={{ padding: '6px 10px', fontWeight: 500 }}>标的</th>
+                          <th style={{ padding: '6px 10px', fontWeight: 500 }}>成本</th>
+                          <th style={{ padding: '6px 10px', fontWeight: 500 }}>持仓</th>
+                          <th style={{ padding: '6px 10px', fontWeight: 500 }}>现价</th>
+                          <th style={{ padding: '6px 10px', fontWeight: 500 }}>市值</th>
+                          <th style={{ padding: '6px 10px', fontWeight: 500 }}>盈亏</th>
+                          <th style={{ padding: '6px 10px', fontWeight: 500 }}>最新涨跌</th>
+                          <th style={{ padding: '6px 10px', fontWeight: 500 }}></th>
+                        </>
+                      )}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {rows.map(p => (
+                      <tr key={p.id}>
+                        {isCash ? (
+                          <>
+                            <td style={{ padding: '6px 10px', fontSize: 14 }}>{p.name}</td>
+                            <td style={{ padding: '6px 10px' }}><Tag category={p.type} /></td>
+                            <td style={{ padding: '6px 10px', fontFamily: 'var(--font-mono)', fontSize: 14, fontWeight: 600 }}>
+                              ¥{(p.market_value || 0).toLocaleString()}
+                            </td>
+                          </>
+                        ) : (
+                          <>
+                            <td style={{ padding: '6px 10px' }}>
+                              <Tag category={p.type} />
+                              {(p.category || p.tag2 || p.tag3) ? <span style={{ fontSize: 10, color: 'var(--muted)', marginLeft: 4 }}>{[p.category, p.tag2, p.tag3].filter(x => x).join(' · ')}</span> : null}
+                            </td>
+                            <td style={{ padding: '6px 10px' }}>
+                              <span style={{ color: 'var(--primary)', fontFamily: 'var(--font-mono)', fontSize: 14 }}>{p.code || p.name}</span>
+                              {p.code && <span style={{ fontSize: 13, color: 'var(--text)' }}> {p.name}</span>}
+                            </td>
+                            <EditableCell id={p.id} field="cost" value={p.cost} format={v => v ? v.toFixed(2) : '—'}
+                              style={{ padding: '6px 10px', fontFamily: 'var(--font-mono)', fontSize: 13, color: 'var(--text-secondary)' }} />
+                            <EditableCell id={p.id} field="quantity" value={p.quantity} format={v => v ? v + p.unit : '—'}
+                              style={{ padding: '6px 10px', fontFamily: 'var(--font-mono)', fontSize: 13 }} />
+                            <td style={{ padding: '6px 10px', fontFamily: 'var(--font-mono)', fontSize: 13 }}>{p.close ? p.close.toFixed(2) : '—'}</td>
+                            <td style={{ padding: '6px 10px', fontFamily: 'var(--font-mono)', fontSize: 13 }}>{(p.market_value || 0).toLocaleString()}</td>
+                            <td style={{ padding: '6px 10px', fontFamily: 'var(--font-mono)', fontSize: 13, color: p.pnl_pct >= 0 ? 'var(--up)' : 'var(--down)', fontWeight: 600 }}>
+                              {(p.pnl_pct >= 0 ? '+' : '') + (p.pnl_pct || 0).toFixed(1)}%
+                            </td>
+                            <td style={{ padding: '6px 10px', fontFamily: 'var(--font-mono)', fontSize: 12, color: p.day_change >= 0 ? 'var(--up)' : 'var(--down)' }}>
+                              {(p.day_change >= 0 ? '+' : '') + (p.day_change || 0).toFixed(2)}%
+                            </td>
+                          </>
+                        )}
+                        <td style={{ padding: '6px 10px', whiteSpace: 'nowrap' }}>
+                          {!isCash && p.code && <WatchToggleButton code={p.code} name={p.name} compact />}
+                          <button onClick={() => setAdjust({ id: p.id, name: p.name, action: 'buy', quantity: 0, price: 0 })}
+                            style={{ border: 'none', background: 'var(--primary)', color: '#fff', borderRadius: 3, marginRight: 4, padding: '3px 8px', fontSize: 12, cursor: 'pointer' }}>+</button>
+                          <button onClick={() => setAdjust({ id: p.id, name: p.name, action: 'sell', quantity: 0, price: 0 })}
+                            style={{ border: '1px solid rgba(220,38,38,0.3)', color: 'var(--down)', background: 'transparent', borderRadius: 3, marginRight: 4, padding: '3px 8px', fontSize: 12, cursor: 'pointer' }}>-</button>
+                          <button onClick={() => doDelete(p.id)} style={{ border: 'none', background: 'transparent', color: '#94A3B8', cursor: 'pointer', fontSize: 15, padding: '0 2px' }}>×</button>
+                        </td>
+                      </tr>
                     ))}
-                  </div>
-                )}
+                  </tbody>
+                </table>
               </div>
+            );
+          })}
 
-              <div style={{ display: 'flex', gap: 8 }}>
-                <input name="code" value={formCode} onChange={e => setFormCode(e.target.value)} placeholder="代码" style={inputStyle} />
-                <input name="name" value={formName} onChange={e => setFormName(e.target.value)} placeholder="名称" style={inputStyle} />
-              </div>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <input name="type" value={formType} onChange={e => setFormType(e.target.value)} list="type-list" placeholder="类型" style={{ ...inputStyle, flex: 1 }} />
-                <input name="cat" list="cat-list" placeholder="地域" style={{ ...inputStyle, flex: 1 }} />
-              </div>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <input name="tag2" list="tag2-list" placeholder="策略" style={{ ...inputStyle, flex: 1 }} />
-                <input name="tag3" list="tag3-list" placeholder="行业" style={{ ...inputStyle, flex: 1 }} />
-              </div>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <input name="cost" value={formCost} onChange={e => setFormCost(e.target.value)} placeholder="成本价" type="number" step="any" style={inputStyle} />
-                <input name="qty" placeholder="数量" type="number" step="any" style={inputStyle} />
-                <button type="submit" style={{ background: 'var(--primary)', color: '#fff', border: 'none', padding: '7px 18px', borderRadius: 5, fontSize: 15, cursor: 'pointer', fontWeight: 500 }}>新增</button>
-              </div>
-            </form>
-          </div>
-
-          {/* 持仓预期 */}
-          <div className="card">
-            <div className="card-title">持仓预期</div>
-            {(data.targets || []).map(t => (
-              <div key={t.category} style={{ marginBottom: 10 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 14, marginBottom: 3 }}>
-                  <span><Tag category={t.category} /> {t.category}</span>
-                  <span style={{ fontFamily: 'var(--font-mono)', fontSize: 12, color: 'var(--text-secondary)' }}>
-                    {t.actual_pct}% / {t.target_pct}%
-                    <span style={{ color: Math.abs(t.diff) > 10 ? 'var(--down)' : 'var(--muted)', marginLeft: 4 }}>({(t.diff >= 0 ? '+' : '') + t.diff}%)</span>
-                  </span>
-                </div>
-                <div style={{ height: 5, borderRadius: 3, background: 'var(--border)', position: 'relative', overflow: 'hidden' }}>
-                  <div style={{ height: 5, borderRadius: 3, background: 'var(--primary)', width: t.actual_pct + '%', position: 'absolute', transition: 'width 0.3s ease' }} />
-                  <div style={{ position: 'absolute', left: t.target_pct + '%', top: -1, width: 2, height: 7, background: 'var(--amber)', borderRadius: 1 }} />
-                </div>
-              </div>
-            ))}
-          </div>
+          {/* Pagination */}
+          {totalPages > 1 && (
+            <div style={{ display: 'flex', justifyContent: 'center', gap: 10, marginTop: 12 }}>
+              <button onClick={() => setPage(p => Math.max(1, p - 1))} disabled={page <= 1}
+                style={{ border: '1px solid var(--border)', background: 'transparent', color: page <= 1 ? 'var(--border)' : 'var(--text)', padding: '5px 16px', borderRadius: 4, fontSize: 14, cursor: page <= 1 ? 'default' : 'pointer' }}>‹</button>
+              <span style={{ fontSize: 14, color: 'var(--muted)', padding: '5px 0', fontFamily: 'var(--font-mono)' }}>{page}/{totalPages}</span>
+              <button onClick={() => setPage(p => Math.min(totalPages, p + 1))} disabled={page >= totalPages}
+                style={{ border: '1px solid var(--border)', background: 'transparent', color: page >= totalPages ? 'var(--border)' : 'var(--text)', padding: '5px 16px', borderRadius: 4, fontSize: 14, cursor: page >= totalPages ? 'default' : 'pointer' }}>›</button>
+            </div>
+          )}
         </div>
-      </div>
 
       {/* 调整弹窗 */}
       {adjust && (

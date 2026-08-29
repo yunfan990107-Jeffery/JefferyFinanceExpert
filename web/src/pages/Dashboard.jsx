@@ -35,11 +35,12 @@ export default function Dashboard({ onNavigate }) {
 
   const refresh = async () => {
     setLoading(true);
-    const [idxData, newsData, pfData] = await Promise.all([
+    const results = await Promise.allSettled([
       apiFetch('/api/market/indices'),
       apiFetch('/api/news'),
       apiFetch('/api/portfolio'),
     ]);
+    const [idxData, newsData, pfData] = results.map(r => r.status === 'fulfilled' ? r.value : null);
     if (idxData?.length) setIndices(idxData);
     if (newsData) setNews(newsData);
     if (pfData) setPortfolio(pfData.positions || []);
@@ -60,10 +61,9 @@ export default function Dashboard({ onNavigate }) {
   const [syncLog, setSyncLog] = useState('');
 
   const [pct1, setPct1] = useState(0);
-  const [pct2, setPct2] = useState(0);
 
   const doSync = async () => {
-    setSyncOpen(true); setSyncDone(false); setSyncStage('启动中…'); setPct1(0); setPct2(0);
+    setSyncOpen(true); setSyncDone(false); setSyncStage('启动中…'); setPct1(0);
     const r = await fetch('/api/sync/start', { method: 'POST' });
     if (!r.ok) return;
     const poll = setInterval(async () => {
@@ -72,7 +72,6 @@ export default function Dashboard({ onNavigate }) {
         const d = await res.json();
         setSyncStage(d.stage || '');
         setPct1(d.pct1 || 0);
-        setPct2(d.pct2 || 0);
         if (d.done) { setSyncDone(true); clearInterval(poll); }
       } catch (e) { clearInterval(poll); }
     }, 800);
@@ -248,19 +247,16 @@ export default function Dashboard({ onNavigate }) {
             <div style={{ fontSize: 17, fontWeight: 600, marginBottom: 20, textAlign: 'center' }}>
               {syncDone ? '✓ 更新完成' : '数据更新中'}
             </div>
-            {/* K线进度 */}
-            <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginBottom: 6 }}>个股/指数K线</div>
-            <div style={{ height: 8, background: 'var(--border)', borderRadius: 4, overflow: 'hidden', marginBottom: 14 }}>
-              <div style={{ height: 8, borderRadius: 4, background: syncDone ? 'var(--up)' : 'var(--primary)', width: (syncDone ? 100 : pct1 || 5) + '%', transition: 'width 0.5s ease' }} />
+            {/* 总进度条 */}
+            <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginBottom: 6 }}>{syncStage || '准备中…'}</div>
+            <div style={{ height: 10, background: 'var(--border)', borderRadius: 5, overflow: 'hidden', marginBottom: 10 }}>
+              <div style={{ height: 10, borderRadius: 5, background: syncDone ? 'var(--up)' : 'var(--primary)', width: (syncDone ? 100 : pct1 || 0) + '%', transition: 'width 0.4s ease' }} />
             </div>
-            {/* 板块进度 */}
-            <div style={{ fontSize: 13, color: 'var(--text-secondary)', marginBottom: 6 }}>板块数据 / 指标计算</div>
-            <div style={{ height: 8, background: 'var(--border)', borderRadius: 4, overflow: 'hidden', marginBottom: 14 }}>
-              <div style={{ height: 8, borderRadius: 4, background: syncDone ? 'var(--up)' : 'var(--primary)', width: (syncDone ? 100 : pct2 || 5) + '%', transition: 'width 0.5s ease' }} />
+            <div style={{ fontSize: 12, color: 'var(--muted)', textAlign: 'center', fontFamily: 'var(--font-mono)' }}>
+              {syncDone ? '100%' : (pct1 || 0) + '%'}
             </div>
-            <div style={{ fontSize: 13, color: 'var(--muted)', textAlign: 'center' }}>{syncStage}</div>
             {syncDone && (
-              <button className="btn" style={{ marginTop: 20, width: '100%' }} onClick={() => { setSyncOpen(false); setKlineData(null); setSelectedIndex(null); refresh(); }}>关闭并刷新</button>
+              <button className="btn" style={{ marginTop: 20, width: '100%' }} onClick={async () => { setSyncOpen(false); await refresh(); setKlineData(null); setSelectedIndex(null); }}>关闭并刷新</button>
             )}
           </div>
         </div>

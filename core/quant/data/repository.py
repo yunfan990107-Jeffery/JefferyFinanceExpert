@@ -265,30 +265,40 @@ class QuantRepository:
     def save_trades(
         self, run_id: str, rows: Sequence[Mapping[str, Any]]
     ) -> None:
+        payloads = []
         for row in rows:
             if "trade_id" not in row:
                 raise QuantError("trade rows require a trade_id")
-            self._connection.execute(
-                "INSERT OR REPLACE INTO trade_ledger VALUES (?, ?, ?)",
-                [run_id, str(row["trade_id"]), _json(dict(row))],
+            payloads.append(
+                [run_id, str(row["trade_id"]), _json(dict(row))]
+            )
+        if payloads:
+            self._connection.executemany(
+                "INSERT OR REPLACE INTO trade_ledger VALUES (?, ?, ?)", payloads
             )
 
     def save_equity(
         self, run_id: str, rows: Sequence[Mapping[str, Any]]
     ) -> None:
+        payloads = []
         for row in rows:
             if "trade_date" not in row:
                 raise QuantError("equity rows require a trade_date")
-            self._connection.execute(
-                "INSERT OR REPLACE INTO equity_curve VALUES (?, ?, ?)",
-                [run_id, row["trade_date"], _json(dict(row))],
+            payloads.append(
+                [run_id, row["trade_date"], _json(dict(row))]
+            )
+        if payloads:
+            self._connection.executemany(
+                "INSERT OR REPLACE INTO equity_curve VALUES (?, ?, ?)", payloads
             )
 
     def save_metrics(self, run_id: str, metrics: Mapping[str, float]) -> None:
-        for name, value in metrics.items():
-            self._connection.execute(
-                "INSERT OR REPLACE INTO backtest_metric VALUES (?, ?, ?)",
-                [run_id, name, float(value)],
+        payloads = [
+            [run_id, name, float(value)] for name, value in metrics.items()
+        ]
+        if payloads:
+            self._connection.executemany(
+                "INSERT OR REPLACE INTO backtest_metric VALUES (?, ?, ?)", payloads
             )
 
     def finish_run(

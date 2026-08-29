@@ -1,4 +1,6 @@
 """core/llm_client.py 单测：load_role + 未配置时的降级路径（不触发网络）。"""
+import asyncio
+
 from core import llm_client
 from core.config import config
 
@@ -25,3 +27,19 @@ def test_chat_with_tools_degrades_without_key(monkeypatch):
     monkeypatch.setattr(type(config), "llm_ready", lambda self: False)
     out = llm_client.chat_with_tools("系统", "问题内容", ["get_price"])
     assert isinstance(out, str) and len(out) > 0
+
+
+def test_achat_allows_structured_call_to_disable_thinking(monkeypatch):
+    captured = {}
+
+    def fake_chat(_system, _user, _max_tokens, **kwargs):
+        captured.update(kwargs)
+        return "{}"
+
+    monkeypatch.setattr(llm_client, "chat", fake_chat)
+    result = asyncio.run(
+        llm_client.achat("system", "user", json_mode=True, thinking="disabled")
+    )
+
+    assert result == "{}"
+    assert captured["thinking"] == "disabled"

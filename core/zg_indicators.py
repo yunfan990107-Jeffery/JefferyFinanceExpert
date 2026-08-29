@@ -408,7 +408,7 @@ def weekly_b1_check(weekly_df: pd.DataFrame) -> dict:
     # 检查条件
     bull = wl > yl
     above_yl = cl > yl
-    j_oversold = j < 16
+    j_oversold = j < 13
 
     signal = bull and above_yl and j_oversold
     near_b1 = bull and above_yl and j < 30  # 接近B1区域
@@ -416,7 +416,7 @@ def weekly_b1_check(weekly_df: pd.DataFrame) -> dict:
     details = {
         "周线白>黄": bull,
         "价在周黄线上": above_yl,
-        "周J<16超卖": j_oversold,
+        "周J<13超卖": j_oversold,
         "周MACD": macd_cross,
     }
 
@@ -533,7 +533,7 @@ def lookup_sector(code: str, tdx_industry: str = "") -> dict:
       2. BlockReader 通达信本地文件行业数据（5500+只，真实行业名）
       3. API编码兜底  get_finance_info industry字段 + TDX_INDUSTRY表
     """
-    from config import SECTOR_MAP, SECTOR_HEAT_BONUS
+    from core.zg_config import SECTOR_MAP, SECTOR_HEAT_BONUS
     code = code.strip()
 
     # ── 第一层：精准主题板块 ──

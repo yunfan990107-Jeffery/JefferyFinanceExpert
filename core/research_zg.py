@@ -36,10 +36,9 @@ SCREENER_HORIZONS = {
     "B1": "short",
     "红砖": "short",
     "B1宽松": "short",
-    "周线B1": "medium",
     "B2": "short",
-    "Tepu": "medium",
     "单针": "short",
+    "双上五": "short",
 }
 
 
@@ -265,6 +264,15 @@ def _validated_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, str | None]:
                 amount_unavailable_reason = None
             else:
                 amount_unavailable_reason = "amount_invalid"
+    for column in ("pct_chg", "turnover"):
+        if column not in df.columns:
+            continue
+        try:
+            values = pd.to_numeric(df[column], errors="raise").astype(float)
+        except (TypeError, ValueError):
+            continue
+        if np.isfinite(values.to_numpy()).all():
+            frame[column] = values
     frame = frame.sort_values("date", kind="stable").reset_index(drop=True)
     frame.attrs[_PREPARED_ATTR] = True
     frame.attrs[_AMOUNT_REASON_ATTR] = amount_unavailable_reason

@@ -96,6 +96,18 @@ class TestStrategySpec:
         with pytest.raises(ValidationError):
             _spec(exit_profile="magic_exit")
 
+    @pytest.mark.parametrize(
+        "profile",
+        [
+            "zg_swing_v1",
+            "zg_brick_v1",
+            "zg_standard_v2",
+            "zg_brick_ultrashort_v2",
+        ],
+    )
+    def test_zg_exit_profiles_are_supported(self, profile):
+        assert _spec(exit_profile=profile).exit_profile == profile
+
     def test_duplicate_factors_rejected(self):
         with pytest.raises(ValidationError):
             _spec(
@@ -116,8 +128,12 @@ class TestStrategySpec:
     def test_execution_values_validated(self):
         with pytest.raises(ValidationError):
             ExecutionSpec.model_validate({"signal_at": "open"})
+        assert (
+            ExecutionSpec.model_validate({"fill_at": "same_close"}).fill_at
+            == "same_close"
+        )
         with pytest.raises(ValidationError):
-            ExecutionSpec.model_validate({"fill_at": "same_close"})
+            ExecutionSpec.model_validate({"fill_at": "intraday_vwap"})
 
     def test_portfolio_bounds(self):
         with pytest.raises(ValidationError):

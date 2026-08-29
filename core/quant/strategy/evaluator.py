@@ -8,16 +8,23 @@
 from __future__ import annotations
 
 import operator
+from pathlib import Path
 
 import pandas as pd
 
 from core.quant.errors import StrategyValidationError
+from core.quant.factors.cache import (
+    factor_cache_path,
+    read_factor_cache,
+    write_factor_cache,
+)
 from core.quant.factors.registry import compute_factor, resolve as resolve_factor
 from core.quant.factors import scoring
 from core.quant.strategy.loader import (
     COMPOSITE_SCORE_FIELD,
     COMPOSITE_SOURCE_COLUMN,
     COMPOSITE_SOURCE_FACTORS,
+    ENTRY_SCORE_FIELD,
 )
 from core.quant.strategy.models import Condition, StrategySpec
 
@@ -33,14 +40,28 @@ _OPS = {
 }
 
 
-def build_signal_frame(spec: StrategySpec, bars: pd.DataFrame) -> pd.DataFrame:
+def build_signal_frame(
+    spec: StrategySpec,
+    bars: pd.DataFrame,
+    cache_dir: Path | None = None,
+) -> pd.DataFrame:
     """计算策略全部因子并按 (ts_code, trade_date) 对齐为信号帧。"""
     frames: list[pd.DataFrame] = []
     columns: dict[str, str] = {}  # 信号列名 -> 来源因子引用
 
     for factor_ref in spec.factors:
         definition = resolve_factor(factor_ref.name, factor_ref.version)
-        computed = compute_factor(definition, bars, factor_ref.params)
+        computed = None
+        cache_path = None
+        if cache_dir is not None:
+            cache_path = factor_cache_path(
+                Path(cache_dir), definition, bars, factor_ref.params
+            )
+            computed = read_factor_cache(cache_path)
+        if computed is None:
+            computed = compute_factor(definition, bars, factor_ref.params)
+            if cache_path is not None:
+                write_factor_cache(cache_path, computed)
         computed = computed.set_index(INDEX_COLUMNS)
         renamed = computed.rename(
             columns={c: f"{factor_ref.name}.{c}" for c in computed.columns}
@@ -65,7 +86,19 @@ def build_signal_frame(spec: StrategySpec, bars: pd.DataFrame) -> pd.DataFrame:
         frame[COMPOSITE_SCORE_FIELD] = _compute_composite(
             frame, spec, columns
         )
+    if ENTRY_SCORE_FIELD in _referenced_fields(spec):
+        frame[ENTRY_SCORE_FIELD] = _compute_entry_score(frame, spec)
     return frame
+
+
+def _compute_entry_score(
+    frame: pd.DataFrame, spec: StrategySpec
+) -> pd.Series:
+    score_columns = [
+        f"{factor_ref.name}.{COMPOSITE_SOURCE_COLUMN}"
+        for factor_ref in spec.factors
+    ]
+    return frame[score_columns].astype(float).mean(axis=1, skipna=False)
 
 
 def _compute_composite(
