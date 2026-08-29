@@ -220,6 +220,27 @@ def test_standard_bars_filters_codes_and_dates(repo: QuantRepository) -> None:
     assert set(bars["trade_date"]) == {date(2026, 1, 6), date(2026, 1, 7)}
 
 
+def test_delisted_stock_is_eligible_before_its_delist_date(
+    repo: QuantRepository,
+) -> None:
+    day = date(2019, 12, 31)
+    repo.upsert_frame("raw_daily", _raw_daily_frame("600001.SH", day))
+    repo.upsert_frame("raw_adj_factor", _adj_frame("600001.SH", day))
+    repo.upsert_frame("raw_daily_basic", _daily_basic_frame("600001.SH", day))
+    repo.upsert_frame("raw_stk_limit", _limit_frame("600001.SH", day))
+    master = _security_master_frame().assign(
+        ts_code="600001.SH",
+        symbol="600001",
+        list_status="D",
+        delist_date=date(2020, 6, 30),
+    )
+    repo.upsert_frame("security_master", master)
+
+    bars = repo.load_standard_bars(date(2019, 1, 1), date(2019, 12, 31))
+
+    assert bool(bars.iloc[0]["is_entry_eligible"])
+
+
 def test_suspension_marks_not_tradable_but_keeps_row(repo: QuantRepository) -> None:
     repo.upsert_frame("raw_daily", _raw_daily_frame())
     repo.upsert_frame("raw_adj_factor", _adj_frame())

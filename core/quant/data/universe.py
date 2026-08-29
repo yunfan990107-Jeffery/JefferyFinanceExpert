@@ -1,14 +1,14 @@
-"""Current mainboard stock pool and approximate historical ST eligibility.
+"""Point-in-time mainboard universe and approximate historical ST eligibility.
 
-The pool is deliberately built from *currently listed* securities, which
-introduces survivorship bias; every consumer must surface that limitation.
-Historical ST states are approximated from ``namechange`` records because
-the official daily ST table is not available with the current Tushare tier.
+Historical membership uses listing and delisting dates from security master.
+Historical ST states are approximated from ``namechange`` records because the
+official daily ST table is not available with the current Tushare tier.
 """
 
 from __future__ import annotations
 
 import datetime as dt
+from collections.abc import Mapping
 from datetime import date
 
 import pandas as pd
@@ -79,6 +79,28 @@ def pool_codes(security_master: pd.DataFrame) -> set[str]:
     return set(pool["ts_code"])
 
 
+def historical_eligible(
+    security: Mapping[str, object], trade_date: date
+) -> bool:
+    """Return point-in-time mainboard membership for one security.
+
+    ``list_status`` and the current name are deliberately ignored: using
+    today's status over the whole sample would reintroduce survivorship bias.
+    """
+    listed = _to_date(security.get("list_date"))
+    delisted = _to_date(security.get("delist_date"))
+    return bool(
+        listed is not None
+        and listed <= trade_date
+        and (delisted is None or trade_date < delisted)
+        and is_mainboard(
+            str(security.get("ts_code") or ""),
+            security.get("market"),
+            security.get("exchange"),
+        )
+    )
+
+
 def st_intervals(namechange: pd.DataFrame) -> dict[str, list[tuple[date, date]]]:
     """Map each ts_code to its approximate historical ST name intervals.
 
@@ -105,10 +127,10 @@ def entry_eligibility(
     ts_codes: pd.Series,
     trade_dates: pd.Series,
     is_tradable: pd.Series,
-    pool: set[str],
+    security_master: Mapping[str, Mapping[str, object]],
     intervals: dict[str, list[tuple[date, date]]],
 ) -> pd.Series:
-    """Per-day entry permission: tradable AND in pool AND not approx-ST.
+    """Per-day entry permission: tradable, historical member and not ST.
 
     ``is_tradable`` reflects whether the market can execute a trade at all;
     entry eligibility additionally applies universe restrictions, so a held
@@ -119,7 +141,12 @@ def entry_eligibility(
     for ts_code, trade_date, tradable in zip(
         ts_codes, trade_dates, is_tradable
     ):
-        allowed = bool(tradable) and ts_code in pool
+        security = security_master.get(ts_code)
+        allowed = bool(
+            tradable
+            and security is not None
+            and historical_eligible(security, trade_date)
+        )
         if allowed:
             for start, end in intervals.get(ts_code, ()):
                 if start <= trade_date <= end:

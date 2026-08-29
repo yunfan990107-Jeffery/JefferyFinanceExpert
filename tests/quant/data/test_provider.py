@@ -105,9 +105,16 @@ def test_each_method_calls_expected_endpoint_and_params() -> None:
 
     calls = dict(client.calls)
 
-    assert calls["stock_basic"]["list_status"] == "L"
-    assert "ts_code" in calls["stock_basic"]["fields"]
-    assert "market" in calls["stock_basic"]["fields"]
+    stock_basic_calls = [
+        kwargs for name, kwargs in client.calls if name == "stock_basic"
+    ]
+    assert {kwargs["list_status"] for kwargs in stock_basic_calls} == {
+        "L",
+        "D",
+        "P",
+    }
+    assert all("ts_code" in kwargs["fields"] for kwargs in stock_basic_calls)
+    assert all("market" in kwargs["fields"] for kwargs in stock_basic_calls)
 
     trade_cal_calls = [kwargs for name, kwargs in client.calls if name == "trade_cal"]
     assert sorted(kwargs["exchange"] for kwargs in trade_cal_calls) == ["SSE", "SZSE"]
@@ -182,6 +189,35 @@ def test_date_columns_are_converted_to_date_type() -> None:
     basic = provider.stock_basic()
     assert isinstance(basic["list_date"].iloc[0], date)
     assert basic["list_date"].iloc[0] == date(1999, 11, 10)
+
+
+def test_stock_basic_combines_all_historical_statuses_without_duplicates() -> None:
+    client = FakeTushareClient()
+    client.configure_frames(
+        "stock_basic",
+        pd.DataFrame(
+            [{"ts_code": "600000.SH", "list_status": "L"}]
+        ),
+        pd.DataFrame(
+            [{"ts_code": "600001.SH", "list_status": "D"}]
+        ),
+        pd.DataFrame(
+            [
+                {"ts_code": "600002.SH", "list_status": "P"},
+                {"ts_code": "600000.SH", "list_status": "P"},
+            ]
+        ),
+    )
+    provider = make_provider(client)
+
+    frame = provider.stock_basic()
+
+    assert set(frame["ts_code"]) == {
+        "600000.SH",
+        "600001.SH",
+        "600002.SH",
+    }
+    assert frame["ts_code"].is_unique
 
 
 def test_retries_transient_errors_then_succeeds() -> None:
@@ -263,8 +299,9 @@ def test_throttle_sleeps_between_calls() -> None:
     provider.stock_basic()
     provider.stock_basic()
 
-    assert len(sleep_durations) == 1
-    assert sleep_durations[0] == pytest.approx(1.0)
+    # 每次公开调用包含 L/D/P 三次受限请求；六次请求之间共节流五次。
+    assert len(sleep_durations) == 5
+    assert sleep_durations == pytest.approx([1.0, 2.0, 3.0, 4.0, 5.0])
 
 
 class SegmentedNamechangeClient:

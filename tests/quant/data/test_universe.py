@@ -8,6 +8,7 @@ import pytest
 from core.quant.data.universe import (
     build_static_pool,
     entry_eligibility,
+    historical_eligible,
     is_mainboard,
     pool_codes,
     st_intervals,
@@ -89,6 +90,17 @@ def test_pool_does_not_filter_by_market_cap() -> None:
     assert set(pool["ts_code"]) == {"600000.SH", "600519.SH"}
 
 
+def test_historical_eligibility_uses_listing_window_not_current_status() -> None:
+    delisted = _master_row("600001.SH", list_status="D") | {
+        "list_date": date(2001, 1, 1),
+        "delist_date": date(2020, 6, 30),
+    }
+
+    assert historical_eligible(delisted, date(2019, 12, 31))
+    assert not historical_eligible(delisted, date(2000, 12, 31))
+    assert not historical_eligible(delisted, date(2020, 6, 30))
+
+
 def test_st_intervals_mark_approximate_history() -> None:
     namechange = pd.DataFrame(
         [
@@ -131,10 +143,10 @@ def test_entry_eligibility_blocks_st_interval_but_keeps_tradable() -> None:
         }
     )
     intervals = {"600000.SH": [(date(2026, 1, 6), date(2026, 1, 10))]}
-    pool = {"600000.SH"}
+    master = {"600000.SH": _master_row("600000.SH")}
 
     eligible = entry_eligibility(
-        bars["ts_code"], bars["trade_date"], bars["is_tradable"], pool, intervals
+        bars["ts_code"], bars["trade_date"], bars["is_tradable"], master, intervals
     )
 
     assert list(eligible) == [True, False, True]
@@ -153,7 +165,7 @@ def test_entry_eligibility_requires_pool_membership_and_tradability() -> None:
         bars["ts_code"],
         bars["trade_date"],
         bars["is_tradable"],
-        pool={"600000.SH"},
+        security_master={"600000.SH": _master_row("600000.SH")},
         intervals={},
     )
 

@@ -23,7 +23,6 @@ from core.quant.data.quality import (
 from core.quant.data.schema import TABLE_COLUMNS, apply_schema
 from core.quant.data.universe import (
     entry_eligibility,
-    pool_codes,
     st_intervals,
 )
 from core.quant.errors import QuantError
@@ -359,13 +358,13 @@ class QuantRepository:
 
         intervals = self._load_st_intervals()
         st_flags = self._approximate_st_flags(bars, intervals)
-        pool = self._static_pool_codes()
+        security_master = self._security_master_by_code()
         bars["is_st_approx"] = st_flags
         bars["is_entry_eligible"] = entry_eligibility(
             bars["ts_code"],
             bars["trade_date"],
             bars["is_tradable"],
-            pool,
+            security_master,
             intervals,
         )
 
@@ -395,9 +394,13 @@ class QuantRepository:
         ).df()
         return st_intervals(changes)
 
-    def _static_pool_codes(self) -> set[str]:
+    def _security_master_by_code(self) -> dict[str, dict[str, Any]]:
         master = self._connection.execute(
-            "SELECT ts_code, name, market, exchange, list_status, is_current_st "
+            "SELECT ts_code, name, market, exchange, list_status, list_date, "
+            "delist_date, is_current_st "
             "FROM security_master"
         ).df()
-        return pool_codes(master)
+        return {
+            str(row["ts_code"]): row
+            for row in master.to_dict(orient="records")
+        }

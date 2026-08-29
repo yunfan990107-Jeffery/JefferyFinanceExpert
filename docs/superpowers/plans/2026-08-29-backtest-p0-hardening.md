@@ -86,7 +86,7 @@ git commit -m "fix: 消除日线同收盘前视成交"
 - 测试：`tests/quant/data/test_universe.py`
 - 测试：`tests/quant/data/test_repository.py`
 
-- [ ] **步骤 1：编写失败测试**
+- [x] **步骤 1：编写失败测试**
 
 ```python
 def test_stock_basic_fetches_listed_delisted_and_paused():
@@ -99,11 +99,11 @@ def test_historical_entry_eligibility_uses_list_and_delist_dates():
     assert not historical_eligible(master_row, date(2024, 1, 2))
 ```
 
-- [ ] **步骤 2：确认失败**
+- [x] **步骤 2：确认失败**
 
 运行：`pytest tests/quant/data/test_provider.py tests/quant/data/test_universe.py tests/quant/data/test_repository.py -q`
 
-- [ ] **步骤 3：最小实现**
+- [x] **步骤 3：最小实现**
 
 `stock_basic()` 分别请求 L、D、P 并去重。新增：
 
@@ -118,7 +118,7 @@ def historical_eligible(row: Mapping[str, Any], trade_date: date) -> bool:
 
 `entry_eligibility` 按每个代码的证券主数据和交易日判断，不再使用当前静态 code set，也不再用当前名称/ST 状态排除整段历史；历史 ST 继续使用名称区间。
 
-- [ ] **步骤 4：验证通过**
+- [x] **步骤 4：验证通过**
 
 运行：`pytest tests/quant/data -q`
 

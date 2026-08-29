@@ -185,8 +185,19 @@ class TushareProvider:
         return normalized
 
     def stock_basic(self) -> pd.DataFrame:
-        return self._call(
-            "stock_basic", list_status="L", fields=_FIELDS_STOCK_BASIC
+        frames = []
+        for status in ("L", "D", "P"):
+            frame = self._call(
+                "stock_basic", list_status=status, fields=_FIELDS_STOCK_BASIC
+            )
+            if frame is not None and not frame.empty:
+                frames.append(frame)
+        if not frames:
+            return pd.DataFrame()
+        return (
+            pd.concat(frames, ignore_index=True)
+            .drop_duplicates(subset=["ts_code"], keep="first")
+            .reset_index(drop=True)
         )
 
     def trade_calendar(self, start: date, end: date) -> pd.DataFrame:
