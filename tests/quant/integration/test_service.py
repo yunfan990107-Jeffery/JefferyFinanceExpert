@@ -193,3 +193,30 @@ def test_execute_never_writes_success_report_on_failure(
     assert service.run_status(run_id)["status"] == "failed"
     report_path = settings.runs_path / f"{run_id}.json"
     assert not report_path.exists()
+
+
+def test_execute_rejects_same_close_research_strategy(
+    settings: QuantSettings, fake_repo: FakeRepository, tmp_path
+) -> None:
+    strategy_file = tmp_path / "legacy-same-close.json"
+    strategy_file.write_text(
+        '{"strategy_id": "legacy", "version": "1.0.0", '
+        '"universe": "current_mainboard_non_st", '
+        '"factors": [{"name": "price.ma", "version": "1.0.0"}], '
+        '"entry": {"field": "price.ma.ma", "op": "gt", "value": 0}, '
+        '"execution": {"signal_at": "close", "fill_at": "same_close"}}',
+        encoding="utf-8",
+    )
+    service = _service(settings, fake_repo)
+
+    run_id = service.submit_backtest(
+        strategy_file, date(2026, 1, 5), date(2026, 1, 7)
+    )
+    service.execute_backtest(
+        run_id, strategy_file, date(2026, 1, 5), date(2026, 1, 7)
+    )
+
+    status = service.run_status(run_id)
+    assert status["status"] == "failed"
+    assert "same_close" in status["error"]
+    assert "前视" in status["error"]

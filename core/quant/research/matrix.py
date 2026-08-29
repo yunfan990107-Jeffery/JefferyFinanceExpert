@@ -75,7 +75,7 @@ def _strategy(keys: tuple[str, ...], exit_profile: str) -> StrategySpec:
                 "target_weight": 0.1,
                 "initial_capital": 1_000_000,
             },
-            "execution": {"signal_at": "close", "fill_at": "same_close"},
+            "execution": {"signal_at": "close", "fill_at": "next_open"},
         }
     )
 
@@ -259,7 +259,7 @@ def _analysis_markdown(
             "",
             "## 解释边界",
             "",
-            "本结果使用当前正常上市、当前非 ST 的沪深主板股票池，存在幸存者偏差；历史 ST 为名称区间近似。收盘成交是日线近似，无法还原尾盘盘口与排队。结果用于验证和比较规则，不构成投资建议。",
+            "本结果仍使用当前正常上市、当前非 ST 的沪深主板股票池，存在幸存者偏差；历史 ST 为名称区间近似。信号在收盘后确认，并在下一交易日以真实开盘价尝试成交，仍无法还原盘口与排队。结果用于验证和比较规则，不构成投资建议。",
             "",
         ]
     )
@@ -344,7 +344,7 @@ def run_matrix(
         bars,
         1_000_000,
         cost_model,
-        valuation_field="continuous_close",
+        valuation_field="close",
     )
     benchmark = _benchmark(repository, start, end)
     comparisons: list[dict[str, Any]] = []
@@ -458,7 +458,7 @@ def _write_catalog(output: Path, specs: list[StrategySpec]) -> None:
         "- 砖型图：绿转红、收盘在黄线上、砖型强度大于 0.67，三项全部满足。",
         "- 双上五：近 5 日发生过向上突破 MA5、当前收盘在 MA5 上、当前成交量大于 5 日均量，三项全部满足。",
         "- 组合策略：各主项必须在同一个交易日同时成立。",
-        "- 成交：信号日收盘确认，以连续复权收盘价模拟成交；涨停锁死不假设成交。",
+        "- 成交：信号日收盘确认，下一交易日以真实开盘价尝试成交；涨停锁死不假设成交。",
         "",
         "## 标准卖出 v2",
         "",

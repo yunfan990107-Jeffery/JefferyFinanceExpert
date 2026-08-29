@@ -524,6 +524,11 @@ class QuantService:
         self._runs[run_id] = _RunState(status="running")
         try:
             spec = load_strategy(strategy_path)
+            if spec.execution.fill_at == "same_close":
+                raise ValueError(
+                    "same_close 会让完整日线信号在同一收盘价成交，存在前视误差；"
+                    "请改用 next_open"
+                )
             repository = self._ensure_repository()
             warmup_start = _factor_warmup_start(repository, spec, start)
             factor_bars = repository.load_standard_bars(warmup_start, end)

@@ -38,7 +38,7 @@
 - 测试：`tests/quant/strategy/test_models.py`
 - 测试：`tests/quant/research/test_matrix.py`
 
-- [ ] **步骤 1：编写失败测试**
+- [x] **步骤 1：编写失败测试**
 
 ```python
 def test_service_rejects_same_close_for_new_backtests():
@@ -54,17 +54,17 @@ def test_matrix_uses_next_open():
     assert all(item.execution.fill_at == "next_open" for item in strategy_matrix())
 ```
 
-- [ ] **步骤 2：确认失败**
+- [x] **步骤 2：确认失败**
 
 运行：`pytest tests/quant/strategy/test_models.py tests/quant/research/test_matrix.py -q`
 
 预期：旧实现仍接受 `same_close`，矩阵仍生成 `same_close`。
 
-- [ ] **步骤 3：最小实现**
+- [x] **步骤 3：最小实现**
 
 保留 `ExecutionSpec` 对历史 `same_close` 快照的解析能力，但在新回测执行入口明确拒绝该配置并给出前视风险提示；把 v2 策略和矩阵改为 `next_open`。指标仍在连续价格上计算；订单使用下一交易日真实 `open`，组合估值使用真实 `close`。
 
-- [ ] **步骤 4：验证通过**
+- [x] **步骤 4：验证通过**
 
 运行：`pytest tests/quant/strategy/test_models.py tests/quant/research/test_matrix.py tests/quant/integration/test_end_to_end.py -q`
 

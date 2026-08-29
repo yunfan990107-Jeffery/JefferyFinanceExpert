@@ -7,5 +7,5 @@
   "ranking": {"field": "entry_score", "direction": "desc"},
   "exit_profile": "zg_standard_v2",
   "portfolio": {"max_positions": 10, "target_weight": 0.1},
-  "execution": {"signal_at": "close", "fill_at": "same_close"}
+  "execution": {"signal_at": "close", "fill_at": "next_open"}
 }

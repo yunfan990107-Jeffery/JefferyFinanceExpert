@@ -20,7 +20,7 @@ def test_matrix_contains_exactly_seven_standard_and_four_ultrashort_runs() -> No
     assert sum(
         item.exit_profile == "zg_brick_ultrashort_v2" for item in matrix
     ) == 4
-    assert all(item.execution.fill_at == "same_close" for item in matrix)
+    assert all(item.execution.fill_at == "next_open" for item in matrix)
 
 
 def test_every_non_empty_buy_factor_combination_is_present() -> None:
