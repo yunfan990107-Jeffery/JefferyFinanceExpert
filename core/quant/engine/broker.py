@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from core.quant.contracts import (
@@ -49,12 +50,31 @@ class Broker:
         if reason is not None:
             return OrderDecision(status=OrderStatus.REJECTED, reject_reason=reason)
 
+        volume = bar.get("volume_shares")
+        if volume is None or not math.isfinite(float(volume)):
+            return OrderDecision(
+                status=OrderStatus.REJECTED,
+                reject_reason=RejectReason.DATA_QUALITY,
+            )
+        capacity = int(
+            float(volume) * self.cost_model.max_volume_participation
+            // self.cost_model.lot_size
+        ) * self.cost_model.lot_size
+        if capacity <= 0:
+            return OrderDecision(
+                status=OrderStatus.REJECTED,
+                reject_reason=RejectReason.VOLUME_CAPACITY,
+            )
+
+        executable_quantity = min(order.quantity, capacity)
         reference_price = float(bar[order.price_field])
         fill_price = self.cost_model.fill_price(order.side, reference_price)
-        costs = self.cost_model.costs(order.side, fill_price, order.quantity)
-        notional = fill_price * order.quantity
 
         if order.side == OrderSide.BUY:
+            costs = self.cost_model.costs(
+                order.side, fill_price, executable_quantity
+            )
+            notional = fill_price * executable_quantity
             total_debit = notional + costs.total
             if portfolio.cash + 1e-9 < total_debit:
                 return OrderDecision(
@@ -70,21 +90,27 @@ class Broker:
                     status=OrderStatus.REJECTED,
                     reject_reason=RejectReason.INSUFFICIENT_POSITION,
                 )
-            if order.quantity > sellable_shares(shares, locked):
+            available = sellable_shares(shares, locked)
+            if available <= 0:
                 return OrderDecision(
                     status=OrderStatus.REJECTED,
                     reject_reason=RejectReason.T_PLUS_ONE,
                 )
+            executable_quantity = min(executable_quantity, available)
+            costs = self.cost_model.costs(
+                order.side, fill_price, executable_quantity
+            )
+            notional = fill_price * executable_quantity
 
         slippage_amount = round(
-            (fill_price - reference_price) * order.quantity, 2
+            (fill_price - reference_price) * executable_quantity, 2
         )
         fill = Fill(
             order_id=order.order_id,
             ts_code=order.ts_code,
             side=order.side,
             trade_date=bar["trade_date"],
-            quantity=order.quantity,
+            quantity=executable_quantity,
             price=fill_price,
             commission=costs.commission,
             stamp_duty=costs.stamp_duty,
@@ -92,4 +118,8 @@ class Broker:
             slippage=slippage_amount,
             reason=order.reason,
         )
-        return OrderDecision(status=OrderStatus.FILLED, fill=fill)
+        return OrderDecision(
+            status=OrderStatus.FILLED,
+            fill=fill,
+            remaining_quantity=order.quantity - executable_quantity,
+        )

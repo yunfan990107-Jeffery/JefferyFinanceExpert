@@ -61,6 +61,7 @@ def test_enum_values_are_stable() -> None:
         "invalid_lot",
         "universe_ineligible",
         "data_quality",
+        "volume_capacity",
     ]
 
 
@@ -95,6 +96,7 @@ def test_filled_decision_requires_only_a_fill() -> None:
 
     decision = contracts.OrderDecision(status=contracts.OrderStatus.FILLED, fill=fill)
     assert decision.fill is fill
+    assert decision.remaining_quantity == 0
 
     with pytest.raises(contracts.ContractError, match="FILLED"):
         contracts.OrderDecision(status=contracts.OrderStatus.FILLED)

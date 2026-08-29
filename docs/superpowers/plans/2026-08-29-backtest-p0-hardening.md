@@ -271,7 +271,7 @@ git commit -m "fix: 隔离walk-forward测试集"
 - 测试：`tests/quant/engine/test_broker.py`
 - 测试：`tests/quant/engine/test_backtest.py`
 
-- [ ] **步骤 1：编写失败测试**
+- [x] **步骤 1：编写失败测试**
 
 ```python
 def test_fill_is_capped_by_volume_participation():
@@ -283,15 +283,15 @@ def test_base_configuration_has_nonzero_slippage():
     assert CostModel.load_defaults().slippage_rate > 0
 ```
 
-- [ ] **步骤 2：确认失败**
+- [x] **步骤 2：确认失败**
 
 运行：`pytest tests/quant/engine/test_broker.py tests/quant/engine/test_backtest.py -q`
 
-- [ ] **步骤 3：最小实现**
+- [x] **步骤 3：最小实现**
 
 `CostModel` 增加 `max_volume_participation=0.10`，基础滑点设为 `0.001`。订单最多成交当日成交量的 10%，向下取整到 100 股；普通入场余量取消，持久风险卖单保留余量到下一交易日。报告保存两个参数。
 
-- [ ] **步骤 4：验证通过**
+- [x] **步骤 4：验证通过**
 
 运行：`pytest tests/quant/engine tests/quant/integration -q`
 

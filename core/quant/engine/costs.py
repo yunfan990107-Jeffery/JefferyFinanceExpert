@@ -44,6 +44,7 @@ class CostModel:
     transfer_fee_rate: float = 0.00001
     slippage_rate: float = 0.0
     lot_size: int = 100
+    max_volume_participation: float = 0.10
 
     def __post_init__(self) -> None:
         if self.commission_rate < 0 or self.stamp_duty_rate < 0 or self.transfer_fee_rate < 0:
@@ -54,6 +55,8 @@ class CostModel:
             raise ValueError("slippage_rate must be in [0, 1)")
         if self.lot_size <= 0:
             raise ValueError("lot_size must be positive")
+        if not 0.0 < self.max_volume_participation <= 1.0:
+            raise ValueError("max_volume_participation must be in (0, 1]")
 
     def costs(self, side: OrderSide, price: float, quantity: int) -> TradeCosts:
         notional = price * quantity

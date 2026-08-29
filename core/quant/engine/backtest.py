@@ -230,10 +230,34 @@ class BacktestEngine:
             if decision.status == OrderStatus.FILLED:
                 portfolio.apply_fill(decision.fill)
                 result.fills.append(decision.fill)
+                if order.persistent and decision.remaining_quantity > 0:
+                    remaining.append(
+                        self._remaining_order(
+                            order,
+                            decision.remaining_quantity,
+                            trade_date,
+                        )
+                    )
                 continue
             if order.persistent and decision.reject_reason not in _FATAL_REJECT_REASONS:
                 remaining.append(order)
         return remaining
+
+    @staticmethod
+    def _remaining_order(
+        order: OrderRequest, quantity: int, trade_date: date
+    ) -> OrderRequest:
+        return OrderRequest(
+            order_id=f"{order.order_id}:r{trade_date:%Y%m%d}",
+            ts_code=order.ts_code,
+            side=order.side,
+            signal_date=order.signal_date,
+            target_date=trade_date,
+            quantity=quantity,
+            persistent=True,
+            reason=order.reason,
+            price_field=order.price_field,
+        )
 
     @staticmethod
     def _retarget(order: OrderRequest, target_date: date) -> OrderRequest:

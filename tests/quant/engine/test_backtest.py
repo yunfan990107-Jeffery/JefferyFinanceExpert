@@ -264,6 +264,47 @@ class TestEngineLifecycle:
             d.reject_reason == RejectReason.LIMIT_LOCKED for d in result.decisions
         )
 
+    def test_persistent_exit_keeps_volume_capped_remainder(self):
+        bars = make_bars(["600000.SH"], 10, volume=3_000)
+        dates = list(bars["trade_date"].unique())
+        bars.loc[bars["trade_date"] >= dates[3], "volume_shares"] = 1_000
+
+        def provider(trade_date, portfolio, market):
+            if trade_date == dates[0]:
+                return [
+                    OrderRequest(
+                        "buy-300",
+                        "600000.SH",
+                        OrderSide.BUY,
+                        trade_date,
+                        trade_date,
+                        300,
+                    )
+                ]
+            if trade_date == dates[2]:
+                return [
+                    OrderRequest(
+                        "sell-300",
+                        "600000.SH",
+                        OrderSide.SELL,
+                        trade_date,
+                        trade_date,
+                        300,
+                        persistent=True,
+                    )
+                ]
+            return []
+
+        result = BacktestEngine(
+            bars,
+            1_000_000,
+            CostModel(max_volume_participation=0.10),
+        ).run(provider)
+
+        sells = [fill for fill in result.fills if fill.side == OrderSide.SELL]
+        assert [fill.quantity for fill in sells] == [100, 100, 100]
+        assert [fill.trade_date for fill in sells] == dates[3:6]
+
 
 class TestDeterministic:
     def test_repeated_runs_identical(self):

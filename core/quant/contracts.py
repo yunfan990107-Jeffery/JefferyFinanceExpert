@@ -58,6 +58,7 @@ class RejectReason(StrEnum):
     INVALID_LOT = "invalid_lot"
     UNIVERSE_INELIGIBLE = "universe_ineligible"
     DATA_QUALITY = "data_quality"
+    VOLUME_CAPACITY = "volume_capacity"
 
 
 @dataclass(frozen=True)
@@ -112,8 +113,11 @@ class OrderDecision:
     status: OrderStatus
     fill: Fill | None = None
     reject_reason: RejectReason | None = None
+    remaining_quantity: int = 0
 
     def __post_init__(self) -> None:
+        if self.remaining_quantity < 0:
+            raise ContractError("remaining_quantity cannot be negative")
         if self.status is OrderStatus.FILLED:
             if self.fill is None or self.reject_reason is not None:
                 raise ContractError("FILLED decisions require only a fill")
@@ -124,7 +128,11 @@ class OrderDecision:
                 raise ContractError("REJECTED decisions require only a reject reason")
             return
 
-        if self.fill is not None or self.reject_reason is not None:
+        if (
+            self.fill is not None
+            or self.reject_reason is not None
+            or self.remaining_quantity != 0
+        ):
             raise ContractError(
                 f"{self.status.name} decisions cannot carry a fill or reject reason"
             )

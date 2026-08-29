@@ -18,6 +18,8 @@ class TestCostModel:
         assert model.min_commission == 5.0
         assert model.stamp_duty_rate == 0.0005
         assert model.lot_size == 100
+        assert model.slippage_rate > 0
+        assert model.max_volume_participation == pytest.approx(0.10)
 
     def test_round_trip_dict(self):
         model = CostModel(slippage_rate=0.001)
@@ -49,6 +51,8 @@ class TestCostModel:
             CostModel(min_commission=-1.0)
         with pytest.raises(ValueError):
             CostModel(lot_size=0)
+        with pytest.raises(ValueError):
+            CostModel(max_volume_participation=0)
 
 
 class TestSharesForTarget:

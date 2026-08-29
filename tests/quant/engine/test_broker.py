@@ -112,3 +112,15 @@ class TestBroker:
         decision = self.broker.execute(_order(), _bar(bars, 5), self.portfolio)
         self.portfolio.apply_fill(decision.fill)
         assert self.portfolio.positions["600000.SH"].shares == 100
+
+    def test_fill_is_capped_by_volume_participation(self):
+        broker = Broker(CostModel(max_volume_participation=0.10))
+        bars = make_bars(["600000.SH"], 2, volume=20_000)
+
+        decision = broker.execute(
+            _order(quantity=10_000), _bar(bars, 0), self.portfolio
+        )
+
+        assert decision.status == OrderStatus.FILLED
+        assert decision.fill.quantity == 2_000
+        assert decision.remaining_quantity == 8_000
