@@ -26,6 +26,7 @@ from core.quant.contracts import (
     RejectReason,
 )
 from core.quant.engine.broker import Broker
+from core.quant.engine.corporate_actions import CorporateActionBook
 from core.quant.engine.costs import CostModel
 from core.quant.engine.portfolio import Portfolio, equity_frame
 
@@ -120,12 +121,14 @@ class BacktestEngine:
         initial_capital: float,
         cost_model: CostModel | None = None,
         valuation_field: str = "close",
+        corporate_actions: CorporateActionBook | None = None,
     ):
         self.market = MarketView.from_records(bars)
         self.cost_model = cost_model if cost_model is not None else CostModel()
         self.broker = Broker(self.cost_model)
         self.initial_capital = initial_capital
         self.valuation_field = valuation_field
+        self.corporate_actions = corporate_actions or CorporateActionBook()
 
     def run(self, signal_provider: SignalProvider) -> BacktestResult:
         portfolio = Portfolio(initial_capital=self.initial_capital)
@@ -138,9 +141,11 @@ class BacktestEngine:
         persistent_exits: list[OrderRequest] = []
         persistent_close_exits: list[OrderRequest] = []
         dates = self.market.dates
+        corporate_actions = self.corporate_actions.fresh()
 
         for day_index, trade_date in enumerate(dates):
             portfolio.on_new_trading_day(trade_date)
+            corporate_actions.on_day_start(trade_date, portfolio)
 
             # 先执行风险退出（释放现金与仓位），再执行普通入场。
             persistent_exits = self._process_orders(
@@ -181,6 +186,8 @@ class BacktestEngine:
             self._process_orders(
                 close_entries, trade_date, portfolio, result
             )
+
+            corporate_actions.capture_record_date(trade_date, portfolio)
 
             close_prices = self.market.close_prices(
                 trade_date, self.valuation_field

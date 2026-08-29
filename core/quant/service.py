@@ -29,6 +29,7 @@ from core.quant.analytics.report import build_report, to_json
 from core.quant.config import QuantSettings
 from core.quant.contracts import OrderRequest, OrderSide, Signal
 from core.quant.engine.backtest import BacktestEngine
+from core.quant.engine.corporate_actions import CorporateActionBook
 from core.quant.engine.costs import CostModel, shares_for_target
 from core.quant.engine.events import entry_order, risk_exit_order
 from core.quant.engine.portfolio import Position
@@ -557,6 +558,9 @@ class QuantService:
                 initial_capital,
                 cost_model,
                 valuation_field=valuation_field,
+                corporate_actions=CorporateActionBook(
+                    repository.load_corporate_actions(start, end)
+                ),
             )
             result = engine.run(executor)
 

@@ -143,7 +143,7 @@ git commit -m "fix: 按历史日期构建主板股票池"
 - 新建：`tests/quant/engine/test_corporate_actions.py`
 - 修改：`tests/quant/engine/test_backtest.py`
 
-- [ ] **步骤 1：编写失败测试**
+- [x] **步骤 1：编写失败测试**
 
 ```python
 def test_cash_dividend_is_credited_on_pay_date():
@@ -158,21 +158,21 @@ def test_stock_dividend_is_valued_on_ex_date_and_sellable_on_list_date():
     assert portfolio.positions["600000.SH"].shares == 1000
 ```
 
-- [ ] **步骤 2：确认失败**
+- [x] **步骤 2：确认失败**
 
 运行：`pytest tests/quant/engine/test_corporate_actions.py tests/quant/engine/test_backtest.py -q`
 
-- [ ] **步骤 3：数据与事件实现**
+- [x] **步骤 3：数据与事件实现**
 
 新增 `raw_dividend` 表，仅保留 `div_proc=实施` 的最终记录，并按 `(ts_code, ex_date, record_date)` 去重。字段包括 `stk_div`、`cash_div`、`cash_div_tax`、`record_date`、`ex_date`、`pay_date`、`div_listdate` 和 `imp_ann_date`。
 
 `CorporateActionBook` 在除权日前锁定登记日持仓权益：现金分红在 `pay_date` 入账；送转股份从 `ex_date` 起计入应收资产，在 `div_listdate` 转为可卖股份。现金默认使用 `cash_div`，缺失时使用 `cash_div_tax` 并在报告标记税务近似。
 
-- [ ] **步骤 4：真实价格账户**
+- [x] **步骤 4：真实价格账户**
 
 回测成交、现金、平均成本、费用和组合估值统一使用 raw `open/close`。连续价格只传给因子和技术退出线。增加公司行动前后账户价值守恒测试。
 
-- [ ] **步骤 5：验证通过**
+- [x] **步骤 5：验证通过**
 
 运行：`pytest tests/quant/data tests/quant/engine -q`
 

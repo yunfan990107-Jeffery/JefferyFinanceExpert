@@ -77,6 +77,9 @@ class FakeRepository:
             raise self.bars_error
         return self.bars
 
+    def load_corporate_actions(self, start: date, end: date) -> pd.DataFrame:
+        return pd.DataFrame()
+
     # ExperimentStore 协议转委托。
     def begin_run(self, metadata: Mapping[str, Any]) -> str:
         return self.store.begin_run(metadata)

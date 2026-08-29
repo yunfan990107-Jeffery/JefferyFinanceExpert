@@ -18,6 +18,7 @@ from core.quant.contracts import Fill, OrderSide
 from core.quant.data.repository import QuantRepository
 from core.quant.engine.backtest import BacktestEngine
 from core.quant.engine.costs import CostModel
+from core.quant.engine.corporate_actions import CorporateActionBook
 from core.quant.service import (
     ENGINE_VERSION,
     _ExitRules,
@@ -345,6 +346,9 @@ def run_matrix(
         1_000_000,
         cost_model,
         valuation_field="close",
+        corporate_actions=CorporateActionBook(
+            repository.load_corporate_actions(start, end)
+        ),
     )
     benchmark = _benchmark(repository, start, end)
     comparisons: list[dict[str, Any]] = []

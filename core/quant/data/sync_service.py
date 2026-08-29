@@ -5,6 +5,8 @@ from __future__ import annotations
 import datetime as dt
 from datetime import date, timedelta
 
+import pandas as pd
+
 from core.quant.data.provider import MarketDataProvider
 from core.quant.data.repository import QuantRepository
 from core.quant.errors import QuantError
@@ -81,6 +83,53 @@ class SyncService:
             self._repository.finish_sync_run(run_id, "failed", 0, str(error))
             raise
         self._repository.finish_sync_run(run_id, "done", row_count)
+
+    def sync_corporate_actions(self, start: date, end: date) -> None:
+        """Fetch implemented dividends for every historical mainboard code."""
+        for ts_code in self._repository.mainboard_security_codes():
+            request = {"ts_code": ts_code}
+            run_id = self._repository.begin_sync_run("dividend", request)
+            try:
+                frame = self._provider.dividends(ts_code)
+                frame = self._corporate_actions_in_window(frame, start, end)
+                row_count = self._repository.upsert_frame(
+                    "raw_dividend", frame
+                )
+            except Exception as error:
+                self._repository.finish_sync_run(
+                    run_id, "failed", 0, str(error)
+                )
+                raise QuantError(
+                    f"dividend sync failed for {ts_code}: {error}"
+                ) from error
+            self._repository.finish_sync_run(run_id, "done", row_count)
+
+    @staticmethod
+    def _corporate_actions_in_window(
+        frame: pd.DataFrame | None, start: date, end: date
+    ) -> pd.DataFrame:
+        if frame is None or frame.empty:
+            return pd.DataFrame()
+        filtered = frame.loc[
+            (frame["div_proc"] == "实施")
+            & frame["record_date"].notna()
+            & frame["ex_date"].notna()
+        ].copy()
+        in_window = pd.Series(False, index=filtered.index)
+        for column in ("record_date", "ex_date", "pay_date", "div_listdate"):
+            if column in filtered.columns:
+                in_window |= filtered[column].map(
+                    lambda value: value is not None
+                    and not pd.isna(value)
+                    and start <= value <= end
+                )
+        return (
+            filtered.loc[in_window]
+            .drop_duplicates(
+                subset=["ts_code", "record_date", "ex_date"], keep="last"
+            )
+            .reset_index(drop=True)
+        )
 
     # ------------------------------------------------------------------
     # Backfill and incremental sync

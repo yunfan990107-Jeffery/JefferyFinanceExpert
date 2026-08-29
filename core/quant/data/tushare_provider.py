@@ -50,6 +50,11 @@ _NAME_CHANGE_START_YEAR = 1998  # ST regime began; earlier names add nothing
 _FIELDS_STOCK_BASIC = "ts_code,symbol,name,market,exchange,list_status,list_date,delist_date"
 _FIELDS_TRADE_CAL = "exchange,cal_date,is_open,pretrade_date"
 _FIELDS_NAMECHANGE = "ts_code,name,start_date,end_date,ann_date,change_reason"
+_FIELDS_DIVIDEND = (
+    "ts_code,end_date,ann_date,div_proc,stk_div,stk_bo_rate,stk_co_rate,"
+    "cash_div,cash_div_tax,record_date,ex_date,pay_date,div_listdate,"
+    "imp_ann_date,base_date,base_share"
+)
 _FIELDS_DAILY = "ts_code,trade_date,open,high,low,close,pre_close,change,pct_chg,vol,amount"
 _FIELDS_ADJ_FACTOR = "ts_code,trade_date,adj_factor"
 _FIELDS_DAILY_BASIC = (
@@ -71,6 +76,12 @@ _DATE_COLUMNS = (
     "ann_date",
     "list_date",
     "delist_date",
+    "record_date",
+    "ex_date",
+    "pay_date",
+    "div_listdate",
+    "imp_ann_date",
+    "base_date",
 )
 
 
@@ -243,6 +254,36 @@ class TushareProvider:
         if not frames:
             return pd.DataFrame()
         return pd.concat(frames, ignore_index=True)
+
+    def dividends(self, ts_code: str) -> pd.DataFrame:
+        """Implemented cash/stock dividends for one security.
+
+        Tushare returns multiple lifecycle rows for the same proposal. Only
+        the final implemented row is usable for account simulation.
+        """
+        frame = self._call(
+            "dividend", ts_code=ts_code, fields=_FIELDS_DIVIDEND
+        )
+        if frame is None or frame.empty:
+            return pd.DataFrame()
+        implemented = frame.loc[frame["div_proc"] == "实施"].copy()
+        if implemented.empty:
+            return implemented
+        sort_columns = [
+            column
+            for column in ("imp_ann_date", "ann_date")
+            if column in implemented.columns
+        ]
+        if sort_columns:
+            implemented = implemented.sort_values(
+                sort_columns, na_position="first"
+            )
+        return (
+            implemented.drop_duplicates(
+                subset=["ts_code", "record_date", "ex_date"], keep="last"
+            )
+            .reset_index(drop=True)
+        )
 
     def daily(self, trade_date: date) -> pd.DataFrame:
         return self._call(

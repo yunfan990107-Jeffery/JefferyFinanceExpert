@@ -23,6 +23,7 @@ from core.quant.data.quality import (
 from core.quant.data.schema import TABLE_COLUMNS, apply_schema
 from core.quant.data.universe import (
     entry_eligibility,
+    is_mainboard,
     st_intervals,
 )
 from core.quant.errors import QuantError
@@ -171,6 +172,31 @@ class QuantRepository:
         if max_date is None:
             return "empty"
         return max_date.strftime("%Y%m%d")
+
+    def mainboard_security_codes(self) -> list[str]:
+        master = self._connection.execute(
+            "SELECT ts_code, market, exchange FROM security_master"
+        ).df()
+        return sorted(
+            str(row["ts_code"])
+            for row in master.to_dict(orient="records")
+            if is_mainboard(
+                str(row.get("ts_code") or ""),
+                row.get("market"),
+                row.get("exchange"),
+            )
+        )
+
+    def load_corporate_actions(
+        self, start: date, end: date
+    ) -> pd.DataFrame:
+        return self._connection.execute(
+            "SELECT * FROM raw_dividend WHERE "
+            "record_date BETWEEN ? AND ? OR ex_date BETWEEN ? AND ? OR "
+            "pay_date BETWEEN ? AND ? OR div_listdate BETWEEN ? AND ? "
+            "ORDER BY record_date, ts_code",
+            [start, end, start, end, start, end, start, end],
+        ).df()
 
     def completed_partition_dates(self, start: date, end: date) -> set[date]:
         rows = self._connection.execute(

@@ -6,7 +6,7 @@ import datetime as dt
 
 import duckdb
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 # Tables that accept upserts of provider frames. This is the fixed whitelist
 # used by the repository; callers can never inject arbitrary table names.
@@ -61,6 +61,24 @@ TABLE_COLUMNS: dict[str, tuple[str, ...]] = {
         "end_date",
         "ann_date",
         "change_reason",
+    ),
+    "raw_dividend": (
+        "ts_code",
+        "end_date",
+        "ann_date",
+        "div_proc",
+        "stk_div",
+        "stk_bo_rate",
+        "stk_co_rate",
+        "cash_div",
+        "cash_div_tax",
+        "record_date",
+        "ex_date",
+        "pay_date",
+        "div_listdate",
+        "imp_ann_date",
+        "base_date",
+        "base_share",
     ),
     "raw_index_daily": (
         "ts_code",
@@ -170,6 +188,27 @@ _CREATE_STATEMENTS: tuple[str, ...] = (
         ann_date DATE,
         change_reason VARCHAR,
         PRIMARY KEY (ts_code, start_date, name)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS raw_dividend (
+        ts_code VARCHAR,
+        end_date DATE,
+        ann_date DATE,
+        div_proc VARCHAR,
+        stk_div DOUBLE,
+        stk_bo_rate DOUBLE,
+        stk_co_rate DOUBLE,
+        cash_div DOUBLE,
+        cash_div_tax DOUBLE,
+        record_date DATE,
+        ex_date DATE,
+        pay_date DATE,
+        div_listdate DATE,
+        imp_ann_date DATE,
+        base_date DATE,
+        base_share DOUBLE,
+        PRIMARY KEY (ts_code, record_date, ex_date)
     )
     """,
     """

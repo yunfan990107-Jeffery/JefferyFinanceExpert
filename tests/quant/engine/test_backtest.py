@@ -143,6 +143,50 @@ class TestEngineLifecycle:
         ].iloc[0]
         assert after == pytest.approx(before)
 
+    def test_raw_price_account_stays_continuous_through_stock_dividend(self):
+        from core.quant.engine.corporate_actions import CorporateActionBook
+
+        bars = make_bars(["600000.SH"], 5)
+        dates = list(bars["trade_date"].unique())
+        ex_mask = bars["trade_date"] >= dates[2]
+        bars.loc[ex_mask, ["open", "high", "low", "close"]] /= 2.0
+        actions = pd.DataFrame(
+            [
+                {
+                    "ts_code": "600000.SH",
+                    "record_date": dates[1],
+                    "ex_date": dates[2],
+                    "pay_date": dates[2],
+                    "div_listdate": dates[3],
+                    "cash_div": 0.0,
+                    "cash_div_tax": 0.0,
+                    "stk_div": 1.0,
+                    "stk_bo_rate": 0.0,
+                    "stk_co_rate": 0.0,
+                }
+            ]
+        )
+        zero_costs = CostModel(
+            commission_rate=0,
+            min_commission=0,
+            stamp_duty_rate=0,
+            transfer_fee_rate=0,
+        )
+        result = BacktestEngine(
+            bars,
+            1_000_000,
+            zero_costs,
+            corporate_actions=CorporateActionBook(actions),
+        ).run(_entry_provider(dates[0]))
+
+        before = result.equity_curve.loc[
+            result.equity_curve["trade_date"] == dates[1], "equity"
+        ].iloc[0]
+        after = result.equity_curve.loc[
+            result.equity_curve["trade_date"] == dates[2], "equity"
+        ].iloc[0]
+        assert after == pytest.approx(before)
+
     def test_equity_curve_length_matches_trading_days(self):
         bars = make_bars(["600000.SH", "000001.SZ"], 40)
         engine = BacktestEngine(bars, 1_000_000)

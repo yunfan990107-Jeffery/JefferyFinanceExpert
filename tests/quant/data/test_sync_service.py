@@ -161,6 +161,31 @@ class FakeProvider:
             columns=["ts_code", "name", "start_date", "end_date", "ann_date", "change_reason"]
         )
 
+    def dividends(self, ts_code: str) -> pd.DataFrame:
+        self._record("dividends", ts_code)
+        return pd.DataFrame(
+            [
+                {
+                    "ts_code": ts_code,
+                    "end_date": date(2023, 12, 31),
+                    "ann_date": date(2024, 3, 1),
+                    "div_proc": "实施",
+                    "stk_div": 0.0,
+                    "stk_bo_rate": 0.0,
+                    "stk_co_rate": 0.0,
+                    "cash_div": 0.2,
+                    "cash_div_tax": 0.18,
+                    "record_date": DATES[0],
+                    "ex_date": DATES[1],
+                    "pay_date": DATES[2],
+                    "div_listdate": None,
+                    "imp_ann_date": date(2024, 6, 5),
+                    "base_date": date(2023, 12, 31),
+                    "base_share": 1_000_000.0,
+                }
+            ]
+        )
+
     def daily(self, trade_date: date) -> pd.DataFrame:
         self._record("daily", trade_date)
         self._maybe_fail("daily", trade_date)
@@ -326,6 +351,17 @@ def test_sync_metadata_marks_current_st(service: SyncService, repo: QuantReposit
         "SELECT is_current_st FROM security_master WHERE ts_code = '600000.SH'"
     ).fetchone()
     assert row == (True,)
+
+
+def test_sync_corporate_actions_fetches_each_mainboard_security(
+    service: SyncService, provider: FakeProvider, repo: QuantRepository
+) -> None:
+    service.sync_metadata(DATES[0], DATES[-1])
+
+    service.sync_corporate_actions(DATES[0], DATES[-1])
+
+    assert provider.count("dividends") == len(CODES)
+    assert _raw_count(repo, "raw_dividend") == len(CODES)
 
 
 def test_backfill_skips_partition_without_daily_data(

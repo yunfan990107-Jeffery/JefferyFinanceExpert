@@ -65,6 +65,7 @@ def test_protocol_exists() -> None:
     for method_name in (
         "trade_calendar",
         "name_changes",
+        "dividends",
         "daily",
         "adj_factor",
         "daily_basic",
@@ -218,6 +219,57 @@ def test_stock_basic_combines_all_historical_statuses_without_duplicates() -> No
         "600002.SH",
     }
     assert frame["ts_code"].is_unique
+
+
+def test_dividends_keeps_implemented_actions_and_latest_duplicate() -> None:
+    client = FakeTushareClient()
+    client.configure_frames(
+        "dividend",
+        pd.DataFrame(
+            [
+                {
+                    "ts_code": "600000.SH",
+                    "end_date": "20231231",
+                    "ann_date": "20240301",
+                    "div_proc": "预案",
+                    "cash_div": 0.1,
+                    "record_date": "20240607",
+                    "ex_date": "20240610",
+                    "pay_date": "20240610",
+                },
+                {
+                    "ts_code": "600000.SH",
+                    "end_date": "20231231",
+                    "ann_date": "20240605",
+                    "div_proc": "实施",
+                    "cash_div": 0.2,
+                    "record_date": "20240607",
+                    "ex_date": "20240610",
+                    "pay_date": "20240610",
+                },
+                {
+                    "ts_code": "600000.SH",
+                    "end_date": "20231231",
+                    "ann_date": "20240606",
+                    "div_proc": "实施",
+                    "cash_div": 0.25,
+                    "record_date": "20240607",
+                    "ex_date": "20240610",
+                    "pay_date": "20240610",
+                },
+            ]
+        ),
+    )
+    provider = make_provider(client)
+
+    frame = provider.dividends("600000.SH")
+
+    assert len(frame) == 1
+    assert frame.iloc[0]["cash_div"] == pytest.approx(0.25)
+    assert frame.iloc[0]["record_date"] == date(2024, 6, 7)
+    call = next(kwargs for name, kwargs in client.calls if name == "dividend")
+    assert call["ts_code"] == "600000.SH"
+    assert "div_listdate" in call["fields"]
 
 
 def test_retries_transient_errors_then_succeeds() -> None:

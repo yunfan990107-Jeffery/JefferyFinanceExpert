@@ -287,6 +287,45 @@ def test_sync_run_lifecycle_and_data_version(repo: QuantRepository) -> None:
     assert row == ("daily", "done", 1, None)
 
 
+def test_corporate_actions_roundtrip_filters_requested_window(
+    repo: QuantRepository,
+) -> None:
+    actions = pd.DataFrame(
+        [
+            {
+                "ts_code": "600000.SH",
+                "end_date": date(2023, 12, 31),
+                "ann_date": date(2024, 3, 1),
+                "div_proc": "实施",
+                "stk_div": 0.0,
+                "stk_bo_rate": 0.0,
+                "stk_co_rate": 0.0,
+                "cash_div": 0.2,
+                "cash_div_tax": 0.18,
+                "record_date": date(2024, 6, 7),
+                "ex_date": date(2024, 6, 10),
+                "pay_date": date(2024, 6, 12),
+                "div_listdate": None,
+                "imp_ann_date": date(2024, 6, 5),
+                "base_date": date(2023, 12, 31),
+                "base_share": 1_000_000.0,
+            }
+        ]
+    )
+    assert repo.upsert_frame("raw_dividend", actions) == 1
+
+    loaded = repo.load_corporate_actions(
+        date(2024, 6, 1), date(2024, 6, 30)
+    )
+    outside = repo.load_corporate_actions(
+        date(2025, 1, 1), date(2025, 1, 31)
+    )
+
+    assert len(loaded) == 1
+    assert loaded.iloc[0]["cash_div"] == pytest.approx(0.2)
+    assert outside.empty
+
+
 def test_failed_sync_run_records_error(repo: QuantRepository) -> None:
     run_id = repo.begin_sync_run("adj_factor", {"trade_date": "20260106"})
     repo.finish_sync_run(run_id, "failed", row_count=0, error="timeout")

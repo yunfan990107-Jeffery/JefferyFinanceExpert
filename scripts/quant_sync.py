@@ -9,6 +9,8 @@ Commands:
     backfill --start --end        full historical sync (idempotent)
     sync [--end]                  incremental sync after the last backfill
     audit [--start --end]         run quality checks and print issues
+    corporate-actions --start --end
+                                  sync implemented dividends and stock bonuses
 
 Example:
     python scripts/quant_sync.py backfill --start 20100101 --end 20260828
@@ -101,6 +103,14 @@ def cmd_audit(args) -> None:
     repository.close()
 
 
+def cmd_corporate_actions(args) -> None:
+    service = _service(args.db)
+    start = _parse_date(args.start, DEFAULT_START_DATE)
+    end = _parse_date(args.end, date.today())
+    service.sync_corporate_actions(start, end)
+    print(f"corporate actions synced {start} -> {end}")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="quant_sync")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -136,6 +146,13 @@ def build_parser() -> argparse.ArgumentParser:
     add_db(p_audit)
     add_range(p_audit)
     p_audit.set_defaults(func=cmd_audit)
+
+    p_actions = sub.add_parser(
+        "corporate-actions", help="sync implemented dividends and stock bonuses"
+    )
+    add_db(p_actions)
+    add_range(p_actions)
+    p_actions.set_defaults(func=cmd_corporate_actions)
 
     return parser
 
