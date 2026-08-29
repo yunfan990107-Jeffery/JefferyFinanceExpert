@@ -218,7 +218,7 @@ def _analysis_markdown(
         f"- 总收益：{_percent(metrics.get('total_return'))}",
         f"- 年化收益：{_percent(metrics.get('annualized_return'))}",
         f"- 最大回撤：{_percent(metrics.get('max_drawdown'))}",
-        f"- 胜率：{_percent(metrics.get('win_rate'))}",
+        f"- 完整持仓周期胜率：{_percent(metrics.get('episode_win_rate'))}",
         f"- 夏普：{metrics.get('sharpe')}",
         f"- 资金利用率：{_percent(metrics.get('capital_utilization'))}",
         f"- 总交易费用：{metrics.get('total_fees')} 元",
@@ -526,7 +526,7 @@ def _write_readme(
         lines.append(
             f"{index}. {row['strategy_id']}：Calmar {row.get('calmar')}，"
             f"总收益 {_percent(row.get('total_return'))}，最大回撤 {_percent(row.get('max_drawdown'))}，"
-            f"闭合交易 {row.get('trade_count')}。"
+            f"完整持仓周期 {row.get('episode_count')}。"
         )
     lines.extend(
         [

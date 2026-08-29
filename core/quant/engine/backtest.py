@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 
 import pandas as pd
 
@@ -142,6 +142,16 @@ class BacktestEngine:
         persistent_close_exits: list[OrderRequest] = []
         dates = self.market.dates
         corporate_actions = self.corporate_actions.fresh()
+
+        if dates:
+            equity_rows.append(
+                {
+                    "trade_date": dates[0] - timedelta(days=1),
+                    "cash": portfolio.cash,
+                    "market_value": 0.0,
+                    "equity": portfolio.initial_capital,
+                }
+            )
 
         for day_index, trade_date in enumerate(dates):
             portfolio.on_new_trading_day(trade_date)

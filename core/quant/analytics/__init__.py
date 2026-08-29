@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from core.quant.analytics.metrics import (
     build_trades,
+    build_trade_episodes,
     compute_metrics,
     reject_reason_counts,
 )
@@ -19,6 +20,7 @@ from core.quant.analytics.walk_forward import WalkForwardSplit, split_by_year
 
 __all__ = [
     "build_trades",
+    "build_trade_episodes",
     "compute_metrics",
     "reject_reason_counts",
     "InMemoryExperimentStore",

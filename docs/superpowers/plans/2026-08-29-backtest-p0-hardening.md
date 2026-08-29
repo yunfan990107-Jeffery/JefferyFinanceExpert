@@ -192,7 +192,7 @@ git commit -m "feat: 增加公司行动与真实价格账户"
 - 测试：`tests/quant/analytics/test_metrics.py`
 - 测试：`tests/quant/engine/test_backtest.py`
 
-- [ ] **步骤 1：编写失败测试**
+- [x] **步骤 1：编写失败测试**
 
 ```python
 def test_partial_exits_form_one_episode():
@@ -205,17 +205,17 @@ def test_equity_curve_starts_with_initial_capital():
     assert result.equity_curve.iloc[0]["equity"] == 1_000_000
 ```
 
-- [ ] **步骤 2：确认失败**
+- [x] **步骤 2：确认失败**
 
 运行：`pytest tests/quant/analytics/test_metrics.py tests/quant/engine/test_backtest.py -q`
 
-- [ ] **步骤 3：最小实现**
+- [x] **步骤 3：最小实现**
 
 新增 `TradeEpisode`，同一代码从持仓 0 到首次买入开始，直到持仓重新归零结束；合并全部买卖费用与净损益。指标新增 `episode_count`、`episode_win_rate`、Wilson 下界、episode 盈利因子、平均盈亏比和持有期。旧 `trade_count` 明确重命名展示为 `lot_fragment_count`。
 
 净值曲线在首个市场日处理前插入 `initial_capital` 基准点，收益、回撤和费用覆盖首日。
 
-- [ ] **步骤 4：验证通过**
+- [x] **步骤 4：验证通过**
 
 运行：`pytest tests/quant/analytics tests/quant/engine -q`
 

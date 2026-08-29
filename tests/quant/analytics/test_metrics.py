@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 
 from core.quant.analytics.metrics import (
+    build_trade_episodes,
     build_trades,
     compute_metrics,
     reject_reason_counts,
@@ -80,6 +81,22 @@ class TestBuildTrades:
         assert trades[0].net_pnl == pytest.approx(90.0)
 
 
+class TestBuildTradeEpisodes:
+    def test_partial_exits_form_one_complete_episode(self):
+        fills = [
+            _fill("b1", "600000.SH", OrderSide.BUY, date(2024, 1, 2), 200, 10.0),
+            _fill("s1", "600000.SH", OrderSide.SELL, date(2024, 1, 5), 100, 11.0),
+            _fill("s2", "600000.SH", OrderSide.SELL, date(2024, 1, 8), 100, 9.5),
+        ]
+
+        episodes = build_trade_episodes(fills)
+
+        assert len(episodes) == 1
+        assert episodes[0].entry_date == date(2024, 1, 2)
+        assert episodes[0].exit_date == date(2024, 1, 8)
+        assert episodes[0].net_pnl == pytest.approx(50.0)
+
+
 class TestComputeMetrics:
     def test_flat_equity_no_return(self):
         df = _equity_df([100_000.0] * 20)
@@ -112,10 +129,13 @@ class TestComputeMetrics:
             pnl_sign = 1 if i < 6 else -1
             entry = 10.0
             exit_ = entry * (1.1 if pnl_sign > 0 else 0.9)
-            fills.append(_fill(f"b{i}", "600000.SH", OrderSide.BUY, date(2024, 1, 2), 100, entry))
-            fills.append(_fill(f"s{i}", "600000.SH", OrderSide.SELL, date(2024, 1, 5), 100, exit_))
+            code = f"{600000 + i}.SH"
+            fills.append(_fill(f"b{i}", code, OrderSide.BUY, date(2024, 1, 2), 100, entry))
+            fills.append(_fill(f"s{i}", code, OrderSide.SELL, date(2024, 1, 5), 100, exit_))
         metrics = compute_metrics(df, fills)
         assert metrics["trade_count"] == 10.0
+        assert metrics["episode_count"] == 10.0
+        assert metrics["lot_fragment_count"] == 10.0
         assert metrics["win_rate"] == pytest.approx(0.6)
         # Wilson 下界应低于点估计。
         assert metrics["win_rate_lower_bound"] < 0.6

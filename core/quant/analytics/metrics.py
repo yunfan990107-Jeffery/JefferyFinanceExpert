@@ -39,6 +39,22 @@ class Trade:
     holding_days: int
 
 
+@dataclass(frozen=True)
+class TradeEpisode:
+    """同一股票从空仓到再次归零的一次完整持仓周期。"""
+
+    ts_code: str
+    entry_date: date
+    exit_date: date
+    quantity_bought: int
+    quantity_sold: int
+    average_entry_price: float
+    average_exit_price: float
+    gross_pnl: float
+    net_pnl: float
+    holding_days: int
+
+
 def build_trades(fills: list[Fill]) -> list[Trade]:
     """按证券、时间顺序 FIFO 配对买入/卖出为已平仓交易。"""
     lots: dict[str, deque] = defaultdict(deque)
@@ -85,6 +101,66 @@ def build_trades(fills: list[Fill]) -> list[Trade]:
                 )
 
     return trades
+
+
+def build_trade_episodes(fills: list[Fill]) -> list[TradeEpisode]:
+    """按从零持仓到重新归零聚合完整交易，合并全部分批退出。"""
+    states: dict[str, dict[str, float | int | date]] = {}
+    episodes: list[TradeEpisode] = []
+    for fill in sorted(fills, key=lambda item: (item.trade_date, item.order_id)):
+        fees = fill.commission + fill.stamp_duty + fill.transfer_fee
+        state = states.get(fill.ts_code)
+        if fill.side == OrderSide.BUY:
+            if state is None:
+                state = {
+                    "entry_date": fill.trade_date,
+                    "open_quantity": 0,
+                    "quantity_bought": 0,
+                    "quantity_sold": 0,
+                    "buy_notional": 0.0,
+                    "sell_notional": 0.0,
+                    "gross_cashflow": 0.0,
+                    "net_cashflow": 0.0,
+                }
+                states[fill.ts_code] = state
+            state["open_quantity"] = int(state["open_quantity"]) + fill.quantity
+            state["quantity_bought"] = int(state["quantity_bought"]) + fill.quantity
+            state["buy_notional"] = float(state["buy_notional"]) + fill.price * fill.quantity
+            state["gross_cashflow"] = float(state["gross_cashflow"]) - fill.price * fill.quantity
+            state["net_cashflow"] = float(state["net_cashflow"]) - fill.price * fill.quantity - fees
+            continue
+
+        if state is None:
+            continue
+        open_before = int(state["open_quantity"])
+        state["quantity_sold"] = int(state["quantity_sold"]) + fill.quantity
+        state["sell_notional"] = float(state["sell_notional"]) + fill.price * fill.quantity
+        state["gross_cashflow"] = float(state["gross_cashflow"]) + fill.price * fill.quantity
+        state["net_cashflow"] = float(state["net_cashflow"]) + fill.price * fill.quantity - fees
+        state["open_quantity"] = max(open_before - fill.quantity, 0)
+        if fill.quantity < open_before:
+            continue
+
+        bought = int(state["quantity_bought"])
+        sold = int(state["quantity_sold"])
+        entry_date = state["entry_date"]
+        assert isinstance(entry_date, date)
+        episodes.append(
+            TradeEpisode(
+                ts_code=fill.ts_code,
+                entry_date=entry_date,
+                exit_date=fill.trade_date,
+                quantity_bought=bought,
+                quantity_sold=sold,
+                average_entry_price=float(state["buy_notional"]) / bought,
+                average_exit_price=float(state["sell_notional"]) / sold,
+                gross_pnl=float(state["gross_cashflow"]),
+                net_pnl=float(state["net_cashflow"]),
+                holding_days=(fill.trade_date - entry_date).days,
+            )
+        )
+        del states[fill.ts_code]
+    return episodes
 
 
 def _drawdown(equity: np.ndarray) -> tuple[float, int]:
@@ -134,7 +210,7 @@ def compute_metrics(
     initial = float(equity[0])
     final = float(equity[-1])
     total_return = final / initial - 1.0 if initial > 0 else 0.0
-    n_days = len(equity)
+    n_days = len(equity) - 1
     annualized_return = (
         (1.0 + total_return) ** (trading_days_per_year / n_days) - 1.0
         if total_return > -1.0
@@ -165,8 +241,9 @@ def compute_metrics(
         annualized_return / max_dd if max_dd > 0 else (annualized_return if annualized_return > 0 else 0.0)
     )
 
-    trades = build_trades(fills)
-    stats = _trade_stats(trades)
+    trade_fragments = build_trades(fills)
+    episodes = build_trade_episodes(fills)
+    stats = _episode_stats(episodes, len(trade_fragments))
 
     metrics: dict[str, float] = {
         "total_return": total_return,
@@ -191,21 +268,29 @@ def compute_metrics(
     return metrics
 
 
-def _trade_stats(trades: list[Trade]) -> dict[str, float]:
-    n = len(trades)
+def _episode_stats(
+    episodes: list[TradeEpisode], lot_fragment_count: int
+) -> dict[str, float]:
+    n = len(episodes)
     if n == 0:
         return {
             "trade_count": 0.0,
+            "episode_count": 0.0,
+            "lot_fragment_count": float(lot_fragment_count),
             "win_rate": float("nan"),
             "win_rate_lower_bound": float("nan"),
             "profit_factor": float("nan"),
             "avg_profit_loss_ratio": float("nan"),
             "expected_trade_pnl": float("nan"),
             "avg_holding_days": float("nan"),
+            "episode_win_rate": float("nan"),
+            "episode_win_rate_lower_bound": float("nan"),
+            "episode_profit_factor": float("nan"),
+            "episode_avg_profit_loss_ratio": float("nan"),
         }
 
-    wins = [t.net_pnl for t in trades if t.net_pnl > 0]
-    losses = [t.net_pnl for t in trades if t.net_pnl <= 0]
+    wins = [episode.net_pnl for episode in episodes if episode.net_pnl > 0]
+    losses = [episode.net_pnl for episode in episodes if episode.net_pnl <= 0]
     gross_profit = sum(wins)
     gross_loss = abs(sum(losses))
 
@@ -213,14 +298,23 @@ def _trade_stats(trades: list[Trade]) -> dict[str, float]:
     avg_win = np.mean(wins) if wins else 0.0
     avg_loss = abs(np.mean(losses)) if losses else 0.0
 
+    profit_factor = (gross_profit / gross_loss) if gross_loss > 0 else float("inf")
+    profit_loss_ratio = (avg_win / avg_loss) if avg_loss > 0 else float("inf")
+    lower_bound = _wilson_lower_bound(len(wins), n)
     return {
         "trade_count": float(n),
+        "episode_count": float(n),
+        "lot_fragment_count": float(lot_fragment_count),
         "win_rate": win_rate,
-        "win_rate_lower_bound": _wilson_lower_bound(len(wins), n),
-        "profit_factor": (gross_profit / gross_loss) if gross_loss > 0 else float("inf"),
-        "avg_profit_loss_ratio": (avg_win / avg_loss) if avg_loss > 0 else float("inf"),
-        "expected_trade_pnl": float(np.mean([t.net_pnl for t in trades])),
-        "avg_holding_days": float(np.mean([t.holding_days for t in trades])),
+        "win_rate_lower_bound": lower_bound,
+        "profit_factor": profit_factor,
+        "avg_profit_loss_ratio": profit_loss_ratio,
+        "expected_trade_pnl": float(np.mean([episode.net_pnl for episode in episodes])),
+        "avg_holding_days": float(np.mean([episode.holding_days for episode in episodes])),
+        "episode_win_rate": win_rate,
+        "episode_win_rate_lower_bound": lower_bound,
+        "episode_profit_factor": profit_factor,
+        "episode_avg_profit_loss_ratio": profit_loss_ratio,
     }
 
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import date
+from datetime import timedelta
 
 import pandas as pd
 import pytest
@@ -191,7 +192,10 @@ class TestEngineLifecycle:
         bars = make_bars(["600000.SH", "000001.SZ"], 40)
         engine = BacktestEngine(bars, 1_000_000)
         result = engine.run(lambda d, p, m: [])
-        assert len(result.equity_curve) == 40
+        assert len(result.equity_curve) == 41
+        assert result.equity_curve["trade_date"].iloc[0] == (
+            bars["trade_date"].min() - timedelta(days=1)
+        )
         assert result.equity_curve["equity"].iloc[0] == pytest.approx(1_000_000)
 
     def test_ordinary_entry_expires_if_unfilled(self):
@@ -329,7 +333,7 @@ class TestThreeStockSixtyDayIntegration:
         assert {f.ts_code for f in buys} == set(codes)
         assert {f.ts_code for f in sells} == set(codes)
         # 净值曲线覆盖全部 60 个交易日。
-        assert len(result.equity_curve) == 60
+        assert len(result.equity_curve) == 61
         # 最终空仓（全部卖出）。
         assert result.final_portfolio.position_summary() == []
         assert all(
