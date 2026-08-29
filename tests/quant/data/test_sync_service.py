@@ -363,6 +363,9 @@ def test_sync_corporate_actions_fetches_each_mainboard_security(
     assert provider.count("dividends") == len(CODES)
     assert _raw_count(repo, "raw_dividend") == len(CODES)
 
+    service.sync_corporate_actions(DATES[0], DATES[-1])
+    assert provider.count("dividends") == len(CODES)
+
 
 def test_backfill_skips_partition_without_daily_data(
     service: SyncService, provider: FakeProvider, repo: QuantRepository

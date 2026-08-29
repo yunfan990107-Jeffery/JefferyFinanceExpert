@@ -1,0 +1,4 @@
+﻿case_type,ts_code,entry_date,exit_date,quantity_bought,quantity_sold,entry_price,exit_price,gross_pnl,net_pnl,return_pct,holding_days,exit_reason
+最佳,600834.SH,2020-05-15,2020-06-11,3600,3600,6.3664,14.3806,28851.3,28806.0,125.6859,27,bbi_break_confirmed
+最差,600165.SH,2018-02-08,2018-07-20,2900,2900,15.7657,5.7542,-29033.35,-29058.75,-63.5573,162,signal_candle_stop
+典型,002497.SZ,2016-08-30,2016-09-01,14100,14100,7.017,6.993,-338.4,-439.06,-0.4438,2,yellow_line_break

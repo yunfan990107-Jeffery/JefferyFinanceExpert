@@ -39,6 +39,12 @@ class Broker:
                 status=OrderStatus.REJECTED, reject_reason=RejectReason.DATA_QUALITY
             )
 
+        position = (
+            portfolio.positions.get(order.ts_code)
+            if order.side == OrderSide.SELL
+            else None
+        )
+        position_shares = position.shares if position is not None else None
         reason = check_tradability(
             order.side,
             bar,
@@ -46,6 +52,7 @@ class Broker:
             quantity=order.quantity,
             lot_size=self.cost_model.lot_size,
             price_field=order.price_field,
+            position_shares=position_shares,
         )
         if reason is not None:
             return OrderDecision(status=OrderStatus.REJECTED, reject_reason=reason)
@@ -82,8 +89,7 @@ class Broker:
                     reject_reason=RejectReason.INSUFFICIENT_CASH,
                 )
         else:
-            position = portfolio.positions.get(order.ts_code)
-            shares = position.shares if position is not None else 0
+            shares = position_shares or 0
             locked = position.locked_shares if position is not None else 0
             if order.quantity > shares:
                 return OrderDecision(

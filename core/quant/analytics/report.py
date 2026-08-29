@@ -1,10 +1,6 @@
 """JSON / Markdown 报告生成。
 
-报告首页必须展示四项限制声明（设计书 §10）：
-1. 幸存者偏差：当前上市股票池；
-2. 历史 ST 为名称近似；
-3. 日线保守成交模型；
-4. 费用参数与样本期。
+报告首页必须展示历史股票池、ST 近似、日线成交、费用容量和公司行动范围。
 """
 from __future__ import annotations
 
@@ -13,9 +9,9 @@ from typing import Any, Mapping
 
 _LIMITATIONS = [
     {
-        "id": "survivorship_bias",
-        "title": "幸存者偏差",
-        "statement": "股票池为当前正常上市、当前非 ST 的沪深主板 A 股，已退市股票不进入样本，历史表现可能被高估。",
+        "id": "historical_universe",
+        "title": "历史股票池",
+        "statement": "股票池按上市日、退市日动态还原沪深主板；证券主数据缺失或分类错误仍可能影响历史覆盖。",
     },
     {
         "id": "historical_st_approx",
@@ -30,7 +26,12 @@ _LIMITATIONS = [
     {
         "id": "cost_parameters",
         "title": "费用参数",
-        "statement": "费用与滑点为模拟值，每次运行完整记录实际采用值，不构成真实交易成本。",
+        "statement": "费用、滑点和成交量参与率为模拟值，每次运行完整记录实际参数，不等于真实冲击成本。",
+    },
+    {
+        "id": "corporate_action_scope",
+        "title": "公司行动范围",
+        "statement": "账户处理已实施现金分红与送转股；配股、合并、要约等其他公司行动尚未建模，现金税务字段缺失时采用可追踪近似。",
     },
 ]
 
@@ -64,6 +65,14 @@ def build_report(
             "cost_model": dict(cost_model),
             "sample_start": sample_start,
             "sample_end": sample_end,
+            "execution": {
+                "signal_at": "close",
+                "fill_at": fill_at,
+                "transaction_price_basis": "raw",
+                "valuation_price_basis": "raw_close",
+                "indicator_price_basis": "point_in_time_continuous",
+                "corporate_actions": "implemented_dividend_and_stock_bonus",
+            },
         },
         "metrics": {k: _json_safe(v) for k, v in metrics.items()},
         "reject_reasons": dict(reject_reasons),

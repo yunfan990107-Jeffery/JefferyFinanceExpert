@@ -28,15 +28,18 @@ def _report(**overrides):
 
 
 class TestReport:
-    def test_four_limitations_always_present(self):
+    def test_quality_assumptions_are_explicit(self):
         report = _report()
         ids = {lim["id"] for lim in report["limitations"]}
         assert {
-            "survivorship_bias",
+            "historical_universe",
             "historical_st_approx",
             "daily_bar_fill_model",
             "cost_parameters",
+            "corporate_action_scope",
         } == ids
+        assert report["environment"]["execution"]["fill_at"] == "next_open"
+        assert report["environment"]["execution"]["transaction_price_basis"] == "raw"
 
     def test_nan_serialized_to_null(self):
         report = _report()
@@ -55,10 +58,11 @@ class TestReport:
 
     def test_markdown_contains_limitations(self):
         markdown = to_markdown(_report())
-        assert "幸存者偏差" in markdown
+        assert "历史股票池" in markdown
         assert "历史 ST 为名称近似" in markdown
         assert "日线保守成交模型" in markdown
         assert "费用参数" in markdown
+        assert "公司行动范围" in markdown
 
 
 class TestInMemoryExperimentStore:

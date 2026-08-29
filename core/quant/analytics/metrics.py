@@ -19,6 +19,7 @@ import numpy as np
 import pandas as pd
 
 from core.quant.contracts import Fill, OrderDecision, OrderSide, OrderStatus
+from core.quant.engine.corporate_actions import CorporateActionEvent
 
 #: 胜率置信下界使用的 Wilson 区间 Z 值（95% 双侧）。
 _WILSON_Z = 1.96
@@ -103,11 +104,38 @@ def build_trades(fills: list[Fill]) -> list[Trade]:
     return trades
 
 
-def build_trade_episodes(fills: list[Fill]) -> list[TradeEpisode]:
+def build_trade_episodes(
+    fills: list[Fill],
+    corporate_actions: list[CorporateActionEvent] | None = None,
+) -> list[TradeEpisode]:
     """按从零持仓到重新归零聚合完整交易，合并全部分批退出。"""
     states: dict[str, dict[str, float | int | date]] = {}
     episodes: list[TradeEpisode] = []
-    for fill in sorted(fills, key=lambda item: (item.trade_date, item.order_id)):
+    timeline: list[tuple[date, int, int, Fill | CorporateActionEvent]] = []
+    timeline.extend(
+        (event.effective_date, 0, index, event)
+        for index, event in enumerate(corporate_actions or [])
+    )
+    timeline.extend(
+        (fill.trade_date, 1, index, fill)
+        for index, fill in enumerate(fills)
+    )
+    for _, _, _, item in sorted(timeline, key=lambda row: row[:3]):
+        if isinstance(item, CorporateActionEvent):
+            state = states.get(item.ts_code)
+            if state is not None:
+                state["open_quantity"] = (
+                    int(state["open_quantity"]) + item.stock_shares
+                )
+                state["gross_cashflow"] = (
+                    float(state["gross_cashflow"]) + item.cash_amount
+                )
+                state["net_cashflow"] = (
+                    float(state["net_cashflow"]) + item.cash_amount
+                )
+            continue
+
+        fill = item
         fees = fill.commission + fill.stamp_duty + fill.transfer_fee
         state = states.get(fill.ts_code)
         if fill.side == OrderSide.BUY:
@@ -196,6 +224,7 @@ def compute_metrics(
     *,
     decisions: list[OrderDecision] | None = None,
     benchmark: pd.Series | None = None,
+    corporate_actions: list[CorporateActionEvent] | None = None,
     trading_days_per_year: int = 252,
 ) -> dict[str, float]:
     """由净值曲线与成交记录计算标准指标字典。
@@ -242,7 +271,7 @@ def compute_metrics(
     )
 
     trade_fragments = build_trades(fills)
-    episodes = build_trade_episodes(fills)
+    episodes = build_trade_episodes(fills, corporate_actions)
     stats = _episode_stats(episodes, len(trade_fragments))
 
     metrics: dict[str, float] = {
@@ -258,7 +287,9 @@ def compute_metrics(
         **stats,
         "turnover": _turnover(equity_df, fills),
         "capital_utilization": _capital_utilization(equity_df),
-        "max_concurrent_positions": float(_max_concurrent_positions(fills)),
+        "max_concurrent_positions": float(
+            _max_concurrent_positions(fills, corporate_actions)
+        ),
         "rejected_orders": float(_rejected_count(decisions)),
     }
 
@@ -359,14 +390,29 @@ def _capital_utilization(equity_df: pd.DataFrame) -> float:
     return avg_mv / avg_equity if avg_equity > 0 else 0.0
 
 
-def _max_concurrent_positions(fills: list[Fill]) -> int:
+def _max_concurrent_positions(
+    fills: list[Fill],
+    corporate_actions: list[CorporateActionEvent] | None = None,
+) -> int:
     holdings: dict[str, int] = defaultdict(int)
     max_positions = 0
-    for fill in sorted(fills, key=lambda f: f.trade_date):
-        delta = fill.quantity if fill.side == OrderSide.BUY else -fill.quantity
-        holdings[fill.ts_code] += delta
-        if holdings[fill.ts_code] == 0:
-            del holdings[fill.ts_code]
+    timeline: list[tuple[date, int, int, Fill | CorporateActionEvent]] = []
+    timeline.extend(
+        (event.effective_date, 0, index, event)
+        for index, event in enumerate(corporate_actions or [])
+    )
+    timeline.extend(
+        (fill.trade_date, 1, index, fill)
+        for index, fill in enumerate(fills)
+    )
+    for _, _, _, item in sorted(timeline, key=lambda row: row[:3]):
+        if isinstance(item, CorporateActionEvent):
+            holdings[item.ts_code] += item.stock_shares
+            continue
+        delta = item.quantity if item.side == OrderSide.BUY else -item.quantity
+        holdings[item.ts_code] += delta
+        if holdings[item.ts_code] <= 0:
+            holdings.pop(item.ts_code, None)
         max_positions = max(max_positions, len(holdings))
     return max_positions
 

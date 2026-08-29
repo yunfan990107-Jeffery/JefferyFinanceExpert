@@ -26,7 +26,10 @@ from core.quant.contracts import (
     RejectReason,
 )
 from core.quant.engine.broker import Broker
-from core.quant.engine.corporate_actions import CorporateActionBook
+from core.quant.engine.corporate_actions import (
+    CorporateActionBook,
+    CorporateActionEvent,
+)
 from core.quant.engine.costs import CostModel
 from core.quant.engine.portfolio import Portfolio, equity_frame
 
@@ -97,6 +100,7 @@ class BacktestResult:
     orders: list[OrderRequest] = field(default_factory=list)
     fills: list[Fill] = field(default_factory=list)
     final_portfolio: Portfolio | None = None
+    corporate_actions: list[CorporateActionEvent] = field(default_factory=list)
 
     @property
     def fill_count(self) -> int:
@@ -212,6 +216,7 @@ class BacktestEngine:
             )
 
         result.equity_curve = equity_frame(equity_rows)
+        result.corporate_actions = list(corporate_actions.events)
         return result
 
     def _process_orders(

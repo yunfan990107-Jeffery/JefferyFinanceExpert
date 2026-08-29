@@ -68,7 +68,7 @@ def test_matrix_uses_next_open():
 
 运行：`pytest tests/quant/strategy/test_models.py tests/quant/research/test_matrix.py tests/quant/integration/test_end_to_end.py -q`
 
-- [ ] **步骤 5：提交**
+- [x] **步骤 5：提交**
 
 ```powershell
 git add core/quant/strategy/models.py core/quant/research/matrix.py config/quant/strategies tests/quant
@@ -122,7 +122,7 @@ def historical_eligible(row: Mapping[str, Any], trade_date: date) -> bool:
 
 运行：`pytest tests/quant/data -q`
 
-- [ ] **步骤 5：提交**
+- [x] **步骤 5：提交**
 
 ```powershell
 git add core/quant/data tests/quant/data
@@ -176,7 +176,7 @@ def test_stock_dividend_is_valued_on_ex_date_and_sellable_on_list_date():
 
 运行：`pytest tests/quant/data tests/quant/engine -q`
 
-- [ ] **步骤 6：提交**
+- [x] **步骤 6：提交**
 
 ```powershell
 git add core/quant/data core/quant/engine tests/quant/data tests/quant/engine
@@ -219,7 +219,7 @@ def test_equity_curve_starts_with_initial_capital():
 
 运行：`pytest tests/quant/analytics tests/quant/engine -q`
 
-- [ ] **步骤 5：提交**
+- [x] **步骤 5：提交**
 
 ```powershell
 git add core/quant/analytics core/quant/engine/backtest.py core/quant/research/matrix.py tests/quant
@@ -253,7 +253,7 @@ def test_test_scores_cannot_change_selected_params():
 
 运行：`pytest tests/quant/analytics/test_optimizer.py tests/quant/analytics/test_walk_forward.py -q`
 
-- [ ] **步骤 5：提交**
+- [x] **步骤 5：提交**
 
 ```powershell
 git add core/quant/analytics/optimizer.py tests/quant/analytics
@@ -295,7 +295,7 @@ def test_base_configuration_has_nonzero_slippage():
 
 运行：`pytest tests/quant/engine tests/quant/integration -q`
 
-- [ ] **步骤 5：提交**
+- [x] **步骤 5：提交**
 
 ```powershell
 git add core/quant/contracts.py core/quant/engine config/quant/defaults.json tests/quant
@@ -310,7 +310,7 @@ git commit -m "feat: 增加滑点与成交容量约束"
 - 新建输出：`research/backtests/2026-08-29-p0-next-open-matrix/`
 - 测试：相关全套测试
 
-- [ ] **步骤 1：同步元数据与公司行动**
+- [x] **步骤 1：同步元数据与公司行动**
 
 运行：
 
@@ -321,13 +321,13 @@ python -m scripts.quant_sync corporate-actions --start 20160101 --end 20260827
 
 预期：security master 同时包含 L/D/P；公司行动同步完成且质量审计无阻断项。
 
-- [ ] **步骤 2：运行量化测试**
+- [x] **步骤 2：运行量化测试**
 
 运行：`pytest tests/quant -q`
 
 预期：全部通过。
 
-- [ ] **步骤 3：运行完整后端与前端回归**
+- [x] **步骤 3：运行完整后端与前端回归**
 
 运行：
 
@@ -340,7 +340,7 @@ npm run build
 
 预期：后端、前端测试通过，生产构建成功。
 
-- [ ] **步骤 4：重跑可信矩阵**
+- [x] **步骤 4：重跑可信矩阵**
 
 运行：
 
@@ -350,7 +350,7 @@ python -m core.quant.research.matrix --output research/backtests/2026-08-29-p0-n
 
 输出报告明确列出 next-open、动态股票池、真实账户、公司行动、滑点、容量和 episode 胜率，并将旧矩阵标记为工程基线。
 
-- [ ] **步骤 5：结果完整性检查并提交**
+- [x] **步骤 5：结果完整性检查并提交**
 
 ```powershell
 git diff --check

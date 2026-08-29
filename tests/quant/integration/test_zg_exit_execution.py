@@ -87,6 +87,29 @@ def test_pending_exit_is_not_duplicated_before_position_changes() -> None:
     assert second == []
 
 
+def test_pending_bonus_shares_still_occupy_a_position_slot() -> None:
+    trade_date = date(2024, 1, 3)
+    signal_frame = pd.DataFrame(
+        {
+            "ts_code": ["600000.SH"],
+            "trade_date": [trade_date],
+            "price.ma.ma": [200.0],
+        }
+    )
+    executor = _SignalExecutor(_spec(), signal_frame, _Rules(), CostModel())
+    portfolio = Portfolio(100_000)
+    portfolio.positions["600000.SH"] = Position(
+        shares=0,
+        pending_shares=100,
+        cost_amount=1_000,
+        last_buy_date=date(2024, 1, 2),
+    )
+
+    orders = executor(trade_date, portfolio, _Market(trade_date))
+
+    assert orders == []
+
+
 def test_exit_reason_reaches_fill() -> None:
     signal = Signal(
         ts_code="600000.SH",

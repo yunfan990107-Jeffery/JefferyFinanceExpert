@@ -107,7 +107,14 @@ def cmd_corporate_actions(args) -> None:
     service = _service(args.db)
     start = _parse_date(args.start, DEFAULT_START_DATE)
     end = _parse_date(args.end, date.today())
-    service.sync_corporate_actions(start, end)
+    def progress(index: int, total: int, ts_code: str) -> None:
+        if index == 1 or index % 50 == 0 or index == total:
+            print(
+                f"corporate actions {index}/{total} ({ts_code})",
+                flush=True,
+            )
+
+    service.sync_corporate_actions(start, end, progress=progress)
     print(f"corporate actions synced {start} -> {end}")
 
 

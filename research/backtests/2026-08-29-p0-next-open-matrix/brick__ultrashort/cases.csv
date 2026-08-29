@@ -1,0 +1,4 @@
+﻿case_type,ts_code,entry_date,exit_date,quantity_bought,quantity_sold,entry_price,exit_price,gross_pnl,net_pnl,return_pct,holding_days,exit_reason
+最佳,002049.SZ,2017-10-31,2017-11-15,2100,2100,32.032,38.961,14550.9,14471.23,21.5131,15,brick_turns_green
+最差,002112.SZ,2017-12-21,2018-02-28,3400,3400,17.5776,11.3686,-21110.6,-21155.52,-35.3985,69,brick_turns_green
+典型,000002.SZ,2016-09-05,2016-09-07,3700,3700,23.6236,23.5165,-396.27,-485.12,-0.555,2,brick_turns_green

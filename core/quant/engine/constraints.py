@@ -38,9 +38,17 @@ def check_tradability(
     quantity: int = 0,
     lot_size: int = 100,
     price_field: str = "open",
+    position_shares: int | None = None,
 ) -> RejectReason | None:
     """订单对单日行情的可交易性检查（不含现金/持仓充足性，那由撮合器判断）。"""
-    if quantity <= 0 or quantity % lot_size != 0:
+    is_full_position_odd_lot = (
+        side == OrderSide.SELL
+        and position_shares is not None
+        and quantity == position_shares
+    )
+    if quantity <= 0 or (
+        quantity % lot_size != 0 and not is_full_position_odd_lot
+    ):
         return RejectReason.INVALID_LOT
 
     if bool(bar.get("is_suspended")):

@@ -13,7 +13,7 @@ from core.quant.contracts import (
 )
 from core.quant.engine.broker import Broker
 from core.quant.engine.costs import CostModel
-from core.quant.engine.portfolio import Portfolio
+from core.quant.engine.portfolio import Portfolio, Position
 from tests.quant.engine.conftest import make_bars, set_cell
 
 
@@ -84,6 +84,38 @@ class TestBroker:
         )
         assert decision.status == OrderStatus.REJECTED
         assert decision.reject_reason == RejectReason.INSUFFICIENT_POSITION
+
+    def test_full_position_odd_lot_created_by_corporate_action_can_be_sold(self):
+        bars = make_bars(["600000.SH"], 10)
+        self.portfolio.positions["600000.SH"] = Position(
+            shares=150,
+            cost_amount=1_500.0,
+        )
+
+        decision = self.broker.execute(
+            _order(side=OrderSide.SELL, quantity=150, persistent=True),
+            _bar(bars, 5),
+            self.portfolio,
+        )
+
+        assert decision.status == OrderStatus.FILLED
+        assert decision.fill.quantity == 150
+
+    def test_partial_odd_lot_sell_is_rejected(self):
+        bars = make_bars(["600000.SH"], 10)
+        self.portfolio.positions["600000.SH"] = Position(
+            shares=250,
+            cost_amount=2_500.0,
+        )
+
+        decision = self.broker.execute(
+            _order(side=OrderSide.SELL, quantity=150, persistent=True),
+            _bar(bars, 5),
+            self.portfolio,
+        )
+
+        assert decision.status == OrderStatus.REJECTED
+        assert decision.reject_reason == RejectReason.INVALID_LOT
 
     def test_t_plus_one_rejects_same_day_sell(self):
         from core.quant.contracts import Fill, OrderSide as S

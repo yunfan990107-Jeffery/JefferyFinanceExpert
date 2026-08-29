@@ -243,7 +243,7 @@ def test_end_to_end_backtest_roundtrip(setup) -> None:
     assert all(trade["reason"] for trade in report["trades"])
     assert len(report["equity_curve"]) == 61
     limitations = [item["id"] for item in report["limitations"]]
-    assert "survivorship_bias" in limitations
+    assert "historical_universe" in limitations
     assert "historical_st_approx" in limitations
     assert "daily_bar_fill_model" in limitations
     assert "cost_parameters" in limitations

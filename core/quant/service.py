@@ -388,13 +388,15 @@ class _SignalExecutor:
         )
         equity = portfolio.equity(close_prices)
         held = sum(
-            1 for position in portfolio.positions.values() if position.shares > 0
+            1
+            for position in portfolio.positions.values()
+            if position.total_shares > 0
         )
         for ts_code, score in self._candidates.get(trade_date, []):
             if held >= self._max_positions:
                 break
             existing = portfolio.positions.get(ts_code)
-            if existing is not None and existing.shares > 0:
+            if existing is not None and existing.total_shares > 0:
                 continue
             bar = market.bar(trade_date, ts_code)
             if bar is None or not bool(bar.get("is_entry_eligible", False)):
@@ -569,6 +571,7 @@ class QuantService:
                 result.fills,
                 decisions=result.decisions,
                 benchmark=self._benchmark_series(start, end),
+                corporate_actions=result.corporate_actions,
             )
             self._persist_backtest(
                 run_id, spec, result, metrics, cost_model, start, end
@@ -740,7 +743,11 @@ class QuantService:
                         "annualized_return": 0.0,
                         "win_rate_lower_bound": float("nan"),
                     }
-                return compute_metrics(result.equity_curve, result.fills)
+                return compute_metrics(
+                    result.equity_curve,
+                    result.fills,
+                    corporate_actions=result.corporate_actions,
+                )
 
             results = walk_forward_optimize(
                 evaluate,

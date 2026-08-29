@@ -2,8 +2,13 @@ from __future__ import annotations
 
 from datetime import date
 
+import pytest
+
 from core.quant.contracts import Fill, OrderSide
+from core.quant.engine.corporate_actions import CorporateActionEvent
 from core.quant.research.matrix import (
+    ENGINE_BAR_COLUMNS,
+    closed_episode_rows,
     closed_trade_rows,
     strategy_matrix,
     write_strategy_snapshots,
@@ -31,6 +36,10 @@ def test_every_non_empty_buy_factor_combination_is_present() -> None:
     assert len(combinations) == 7
 
 
+def test_matrix_market_view_keeps_volume_for_capacity_checks() -> None:
+    assert "volume_shares" in ENGINE_BAR_COLUMNS
+
+
 def test_snapshots_are_valid_and_loadable(tmp_path) -> None:
     paths = write_strategy_snapshots(tmp_path)
 
@@ -52,3 +61,26 @@ def test_closed_trade_rows_pairs_partial_exits_fifo_and_keeps_reason() -> None:
     assert rows[0]["exit_reason"] == "s1_take_half"
     assert rows[1]["exit_reason"] == "bbi_break_confirmed"
     assert rows[0]["net_pnl"] < rows[0]["gross_pnl"]
+
+
+def test_closed_episode_rows_merge_partial_exits_and_corporate_actions() -> None:
+    fills = [
+        Fill("b", "600000.SH", OrderSide.BUY, date(2024, 1, 2), 100, 10.0, 5.0, 0.0, 0.02, 0.0, "entry"),
+        Fill("s1", "600000.SH", OrderSide.SELL, date(2024, 6, 12), 100, 5.0, 5.0, 0.25, 0.01, 0.0, "s1_take_half"),
+        Fill("s2", "600000.SH", OrderSide.SELL, date(2024, 6, 13), 100, 5.0, 5.0, 0.25, 0.01, 0.0, "didi_stop"),
+    ]
+    actions = [
+        CorporateActionEvent(
+            ts_code="600000.SH",
+            effective_date=date(2024, 6, 10),
+            cash_amount=20.0,
+            stock_shares=100,
+        )
+    ]
+
+    rows = closed_episode_rows(fills, actions)
+
+    assert len(rows) == 1
+    assert rows[0]["exit_reason"] == "didi_stop"
+    assert rows[0]["quantity_sold"] == 200
+    assert rows[0]["net_pnl"] == pytest.approx(4.46)

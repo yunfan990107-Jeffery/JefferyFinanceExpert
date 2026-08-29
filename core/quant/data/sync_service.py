@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+from collections.abc import Callable
 from datetime import date, timedelta
 
 import pandas as pd
@@ -84,10 +85,26 @@ class SyncService:
             raise
         self._repository.finish_sync_run(run_id, "done", row_count)
 
-    def sync_corporate_actions(self, start: date, end: date) -> None:
+    def sync_corporate_actions(
+        self,
+        start: date,
+        end: date,
+        progress: Callable[[int, int, str], None] | None = None,
+    ) -> None:
         """Fetch implemented dividends for every historical mainboard code."""
-        for ts_code in self._repository.mainboard_security_codes():
-            request = {"ts_code": ts_code}
+        codes = self._repository.mainboard_security_codes()
+        completed = self._repository.completed_dividend_codes(start, end)
+        total = len(codes)
+        for index, ts_code in enumerate(codes, 1):
+            if ts_code in completed:
+                if progress is not None:
+                    progress(index, total, ts_code)
+                continue
+            request = {
+                "ts_code": ts_code,
+                "start": start.strftime("%Y%m%d"),
+                "end": end.strftime("%Y%m%d"),
+            }
             run_id = self._repository.begin_sync_run("dividend", request)
             try:
                 frame = self._provider.dividends(ts_code)
@@ -103,6 +120,8 @@ class SyncService:
                     f"dividend sync failed for {ts_code}: {error}"
                 ) from error
             self._repository.finish_sync_run(run_id, "done", row_count)
+            if progress is not None:
+                progress(index, total, ts_code)
 
     @staticmethod
     def _corporate_actions_in_window(

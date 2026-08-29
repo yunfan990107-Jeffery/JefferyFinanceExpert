@@ -20,6 +20,7 @@ from core.quant.contracts import (
     OrderStatus,
     RejectReason,
 )
+from core.quant.engine.corporate_actions import CorporateActionEvent
 
 
 def _fill(order_id, ts_code, side, trade_date, quantity, price, fees=0.0):
@@ -95,6 +96,45 @@ class TestBuildTradeEpisodes:
         assert episodes[0].entry_date == date(2024, 1, 2)
         assert episodes[0].exit_date == date(2024, 1, 8)
         assert episodes[0].net_pnl == pytest.approx(50.0)
+
+    def test_cash_dividend_belongs_to_the_open_episode(self):
+        fills = [
+            _fill("b1", "600000.SH", OrderSide.BUY, date(2024, 1, 2), 100, 10.0),
+            _fill("s1", "600000.SH", OrderSide.SELL, date(2024, 6, 12), 100, 9.9),
+        ]
+        actions = [
+            CorporateActionEvent(
+                ts_code="600000.SH",
+                effective_date=date(2024, 6, 10),
+                cash_amount=20.0,
+                stock_shares=0,
+            )
+        ]
+
+        episodes = build_trade_episodes(fills, actions)
+
+        assert episodes[0].net_pnl == pytest.approx(10.0)
+
+    def test_stock_dividend_extends_episode_quantity_until_bonus_shares_sold(self):
+        fills = [
+            _fill("b1", "600000.SH", OrderSide.BUY, date(2024, 1, 2), 100, 10.0),
+            _fill("s1", "600000.SH", OrderSide.SELL, date(2024, 6, 12), 100, 5.0),
+            _fill("s2", "600000.SH", OrderSide.SELL, date(2024, 6, 13), 100, 5.0),
+        ]
+        actions = [
+            CorporateActionEvent(
+                ts_code="600000.SH",
+                effective_date=date(2024, 6, 10),
+                cash_amount=0.0,
+                stock_shares=100,
+            )
+        ]
+
+        episodes = build_trade_episodes(fills, actions)
+
+        assert len(episodes) == 1
+        assert episodes[0].exit_date == date(2024, 6, 13)
+        assert episodes[0].net_pnl == pytest.approx(0.0)
 
 
 class TestComputeMetrics:
@@ -174,3 +214,23 @@ class TestComputeMetrics:
         metrics = compute_metrics(df, [], benchmark=bench_series)
         assert metrics["excess_return"] > 0
         assert "information_ratio" in metrics
+
+    def test_max_concurrent_positions_accounts_for_bonus_shares(self):
+        df = _equity_df([100_000.0] * 10)
+        fills = [
+            _fill("b1", "600000.SH", OrderSide.BUY, date(2024, 1, 2), 100, 10.0),
+            _fill("s1", "600000.SH", OrderSide.SELL, date(2024, 6, 12), 200, 5.0),
+            _fill("b2", "000001.SZ", OrderSide.BUY, date(2024, 6, 13), 100, 10.0),
+        ]
+        actions = [
+            CorporateActionEvent(
+                ts_code="600000.SH",
+                effective_date=date(2024, 6, 10),
+                cash_amount=0.0,
+                stock_shares=100,
+            )
+        ]
+
+        metrics = compute_metrics(df, fills, corporate_actions=actions)
+
+        assert metrics["max_concurrent_positions"] == 1.0

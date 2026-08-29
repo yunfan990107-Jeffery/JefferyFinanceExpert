@@ -215,6 +215,26 @@ class QuantRepository:
                 completed.add(day)
         return completed
 
+    def completed_dividend_codes(
+        self, start: date, end: date
+    ) -> set[str]:
+        rows = self._connection.execute(
+            "SELECT request_json FROM sync_run "
+            "WHERE endpoint = 'dividend' AND status = 'done'"
+        ).fetchall()
+        completed: set[str] = set()
+        for (payload,) in rows:
+            try:
+                request = json.loads(payload)
+                if (
+                    request.get("start") == start.strftime("%Y%m%d")
+                    and request.get("end") == end.strftime("%Y%m%d")
+                ):
+                    completed.add(str(request["ts_code"]))
+            except (KeyError, TypeError, json.JSONDecodeError):
+                continue
+        return completed
+
     # ------------------------------------------------------------------
     # Standard bar assembly
     # ------------------------------------------------------------------

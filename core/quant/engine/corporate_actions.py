@@ -41,6 +41,16 @@ class CorporateAction:
     uses_cash_tax_approximation: bool = False
 
 
+@dataclass(frozen=True)
+class CorporateActionEvent:
+    """除权日计入账户并归属于持仓周期的经济权益。"""
+
+    ts_code: str
+    effective_date: date
+    cash_amount: float
+    stock_shares: int
+
+
 @dataclass
 class _Entitlement:
     action: CorporateAction
@@ -49,6 +59,7 @@ class _Entitlement:
     cash_settled: bool = False
     stock_accrued: bool = False
     stock_listed: bool = False
+    event_emitted: bool = False
 
     @property
     def cash_amount(self) -> float:
@@ -66,6 +77,7 @@ class CorporateActionBook:
         self._source = pd.DataFrame() if frame is None else frame.copy()
         self._actions = self._normalize(self._source)
         self._entitlements: dict[str, _Entitlement] = {}
+        self.events: list[CorporateActionEvent] = []
 
     @property
     def uses_cash_tax_approximation(self) -> bool:
@@ -128,6 +140,22 @@ class CorporateActionBook:
         for entitlement in self._entitlements.values():
             action = entitlement.action
             if trade_date >= action.ex_date:
+                if (
+                    not entitlement.event_emitted
+                    and (
+                        entitlement.cash_amount > 0
+                        or entitlement.stock_shares > 0
+                    )
+                ):
+                    self.events.append(
+                        CorporateActionEvent(
+                            ts_code=action.ts_code,
+                            effective_date=action.ex_date,
+                            cash_amount=entitlement.cash_amount,
+                            stock_shares=entitlement.stock_shares,
+                        )
+                    )
+                    entitlement.event_emitted = True
                 if not entitlement.cash_accrued and entitlement.cash_amount > 0:
                     portfolio.accrue_cash_dividend(entitlement.cash_amount)
                     entitlement.cash_accrued = True

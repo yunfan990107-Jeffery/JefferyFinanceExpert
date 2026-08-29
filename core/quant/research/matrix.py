@@ -11,14 +11,17 @@ from typing import Any, Iterable
 
 import pandas as pd
 
-from core.quant.analytics.metrics import compute_metrics
+from core.quant.analytics.metrics import build_trade_episodes, compute_metrics
 from core.quant.analytics.report import build_report, to_json
 from core.quant.config import QuantSettings
 from core.quant.contracts import Fill, OrderSide
 from core.quant.data.repository import QuantRepository
 from core.quant.engine.backtest import BacktestEngine
 from core.quant.engine.costs import CostModel
-from core.quant.engine.corporate_actions import CorporateActionBook
+from core.quant.engine.corporate_actions import (
+    CorporateActionBook,
+    CorporateActionEvent,
+)
 from core.quant.service import (
     ENGINE_VERSION,
     _ExitRules,
@@ -52,6 +55,22 @@ _ENTRY_FIELDS = {
     "double5": "price_volume.double_up_five.v1.hit",
 }
 _LABELS = {"b1": "B1", "brick": "砖型图", "double5": "双上五"}
+ENGINE_BAR_COLUMNS = [
+    "ts_code",
+    "trade_date",
+    "open",
+    "high",
+    "low",
+    "close",
+    "volume_shares",
+    "continuous_close",
+    "up_limit",
+    "down_limit",
+    "is_suspended",
+    "is_st_approx",
+    "is_tradable",
+    "is_entry_eligible",
+]
 
 
 def _strategy(keys: tuple[str, ...], exit_profile: str) -> StrategySpec:
@@ -165,6 +184,44 @@ def closed_trade_rows(fills: Iterable[Fill]) -> list[dict[str, Any]]:
     return rows
 
 
+def closed_episode_rows(
+    fills: Iterable[Fill],
+    corporate_actions: list[CorporateActionEvent] | None = None,
+) -> list[dict[str, Any]]:
+    """生成与胜率指标一致的完整持仓周期明细。"""
+    ordered_fills = sorted(fills, key=lambda item: (item.trade_date, item.order_id))
+    exit_reasons = {
+        (fill.ts_code, fill.trade_date): fill.reason or "unknown"
+        for fill in ordered_fills
+        if fill.side == OrderSide.SELL
+    }
+    rows: list[dict[str, Any]] = []
+    for episode in build_trade_episodes(ordered_fills, corporate_actions):
+        invested = episode.average_entry_price * episode.quantity_bought
+        rows.append(
+            {
+                "ts_code": episode.ts_code,
+                "entry_date": episode.entry_date.isoformat(),
+                "exit_date": episode.exit_date.isoformat(),
+                "quantity_bought": episode.quantity_bought,
+                "quantity_sold": episode.quantity_sold,
+                "entry_price": round(episode.average_entry_price, 4),
+                "exit_price": round(episode.average_exit_price, 4),
+                "gross_pnl": round(episode.gross_pnl, 2),
+                "net_pnl": round(episode.net_pnl, 2),
+                "return_pct": round(
+                    episode.net_pnl / invested * 100.0 if invested > 0 else 0.0,
+                    4,
+                ),
+                "holding_days": episode.holding_days,
+                "exit_reason": exit_reasons.get(
+                    (episode.ts_code, episode.exit_date), "unknown"
+                ),
+            }
+        )
+    return rows
+
+
 def _write_csv(path: Path, rows: list[dict[str, Any]]) -> None:
     if not rows:
         path.write_text("", encoding="utf-8-sig")
@@ -214,7 +271,7 @@ def _analysis_markdown(
         f"- 买入组合：{factor_names}（同日 AND）",
         f"- 卖出体系：{spec.exit_profile}",
         f"- 买入成交次数：{len(buy_fills)}",
-        f"- 已闭合交易片段：{len(trades)}",
+        f"- 完整持仓周期明细：{len(trades)}",
         f"- 总收益：{_percent(metrics.get('total_return'))}",
         f"- 年化收益：{_percent(metrics.get('annualized_return'))}",
         f"- 最大回撤：{_percent(metrics.get('max_drawdown'))}",
@@ -297,23 +354,8 @@ def run_matrix(
     warmup_start = _factor_warmup_start(repository, master_spec, start)
     print(f"[matrix] loading bars {warmup_start}..{end}", flush=True)
     factor_bars = repository.load_standard_bars(warmup_start, end)
-    engine_columns = [
-        "ts_code",
-        "trade_date",
-        "open",
-        "high",
-        "low",
-        "close",
-        "continuous_close",
-        "up_limit",
-        "down_limit",
-        "is_suspended",
-        "is_st_approx",
-        "is_tradable",
-        "is_entry_eligible",
-    ]
     bars = factor_bars.loc[
-        factor_bars["trade_date"] >= start, engine_columns
+        factor_bars["trade_date"] >= start, ENGINE_BAR_COLUMNS
     ].copy()
     print(f"[matrix] computing three shared factor families", flush=True)
     signal_frame = build_signal_frame(
@@ -376,6 +418,7 @@ def run_matrix(
             result.fills,
             decisions=result.decisions,
             benchmark=benchmark,
+            corporate_actions=result.corporate_actions,
         )
         metrics["fill_count"] = float(len(result.fills))
         metrics["total_fees"] = float(
@@ -428,7 +471,10 @@ def run_matrix(
         ]
         directory = output / spec.strategy_id
         (directory / "report.json").write_text(to_json(report), encoding="utf-8")
-        trades = closed_trade_rows(result.fills)
+        trades = closed_episode_rows(
+            result.fills,
+            result.corporate_actions,
+        )
         cases = _case_rows(trades)
         _write_csv(directory / "trades.csv", trades)
         _write_csv(directory / "cases.csv", cases)
@@ -503,6 +549,10 @@ def _write_readme(
         "# B1、砖型图、双上五十年策略矩阵",
         "",
         f"样本期：{start.isoformat()} 至 {end.isoformat()}。共 {len(comparisons)} 组。",
+        "",
+        "本目录是 P0 可信基线：按历史日期还原主板与 ST 近似状态，信号日收盘确认、下一交易日真实开盘价成交，真实收盘价估值，并纳入实施分红送转、0.1% 滑点和 10% 成交量容量约束。",
+        "",
+        "旧目录 `../2026-08-29-ten-year-strategy-matrix/` 仅保留为失效工程基线，不应用于策略判断。",
         "",
         "首轮排序仅用 Calmar 作为便于浏览的风险收益指标，不能替代交易数、资金利用率、稳定性和样本偏差审查。",
         "",
