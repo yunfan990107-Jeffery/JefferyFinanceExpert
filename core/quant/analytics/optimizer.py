@@ -79,6 +79,7 @@ class CandidateResult:
     test_score_std: float
     stability: float
     total_trades: int
+    min_validate_trades: int
     min_test_trades: int
     evidence: str
     rank: int = 0
@@ -121,6 +122,7 @@ def walk_forward_optimize(
         validate_scores: list[float] = []
         test_scores: list[float] = []
         total_trades = 0
+        min_validate_trades = math.inf
         min_test_trades = math.inf
 
         for split in splits:
@@ -133,7 +135,11 @@ def walk_forward_optimize(
             test_scores.append(objective_score(test_metrics))
 
             total_trades += int(train_metrics.get("trade_count", 0))
-            total_trades += int(test_metrics.get("trade_count", 0))
+            total_trades += int(validate_metrics.get("trade_count", 0))
+            min_validate_trades = min(
+                min_validate_trades,
+                int(validate_metrics.get("trade_count", 0)),
+            )
             min_test_trades = min(
                 min_test_trades, int(test_metrics.get("trade_count", 0))
             )
@@ -144,7 +150,10 @@ def walk_forward_optimize(
         stability = test_mean / (1.0 + test_std)
 
         evidence = "sufficient"
-        if total_trades < min_trades_all or min_test_trades < min_trades_test:
+        if (
+            total_trades < min_trades_all
+            or min_validate_trades < min_trades_test
+        ):
             evidence = "insufficient_trades"
 
         results.append(
@@ -158,6 +167,7 @@ def walk_forward_optimize(
                 test_score_std=test_std,
                 stability=stability,
                 total_trades=total_trades,
+                min_validate_trades=int(min_validate_trades),
                 min_test_trades=int(min_test_trades),
                 evidence=evidence,
             )
@@ -169,12 +179,70 @@ def walk_forward_optimize(
     return results
 
 
+@dataclass(frozen=True)
+class OOSWindowResult:
+    """一个滚动窗口中冻结参数后的样本外结果。"""
+
+    train_start: pd.Timestamp
+    test_end: pd.Timestamp
+    selected_params: dict[str, Any]
+    selection_score: float
+    test_score: float
+    test_metrics: dict[str, float]
+
+
+@dataclass(frozen=True)
+class WalkForwardDeployment:
+    windows: list[OOSWindowResult]
+
+
+def walk_forward_deploy(
+    evaluate: EvaluateFn,
+    param_space: Mapping[str, Sequence[Any]],
+    dates: Sequence[Any],
+    *,
+    train_years: int = 3,
+    validate_years: int = 1,
+    test_years: int = 1,
+) -> WalkForwardDeployment:
+    """逐窗口选择参数，再且仅再评估该冻结参数的紧随测试段。"""
+    splits = split_by_year(
+        dates,
+        train_years=train_years,
+        validate_years=validate_years,
+        test_years=test_years,
+    )
+    candidates = grid_search(param_space)
+    windows: list[OOSWindowResult] = []
+    for split in splits:
+        ranked: list[tuple[float, int, dict[str, Any]]] = []
+        for index, params in enumerate(candidates):
+            train_score = objective_score(evaluate(params, split.train))
+            validate_score = objective_score(evaluate(params, split.validate))
+            ranked.append((train_score + validate_score, -index, params))
+        selection_score, _, selected = max(
+            ranked, key=lambda item: (item[0], item[1])
+        )
+        test_metrics = dict(evaluate(selected, split.test))
+        windows.append(
+            OOSWindowResult(
+                train_start=pd.Timestamp(split.train[0]),
+                test_end=pd.Timestamp(split.test[-1]),
+                selected_params=dict(selected),
+                selection_score=float(selection_score),
+                test_score=objective_score(test_metrics),
+                test_metrics=test_metrics,
+            )
+        )
+    return WalkForwardDeployment(windows=windows)
+
+
 def select_robust(
     results: Sequence[CandidateResult],
     *,
     top_k: int = 5,
 ) -> list[CandidateResult]:
-    """从结果中选出证据充分、按稳定性排序的稳健候选。"""
+    """按训练 + 验证选择分返回候选；测试统计仅供报告。"""
     sufficient = [r for r in results if r.is_robust]
-    sufficient.sort(key=lambda r: r.stability, reverse=True)
+    sufficient.sort(key=lambda r: r.selection_score, reverse=True)
     return sufficient[:top_k]

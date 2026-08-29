@@ -11,6 +11,7 @@ from core.quant.analytics.optimizer import (
     grid_search,
     objective_score,
     select_robust,
+    walk_forward_deploy,
     walk_forward_optimize,
 )
 from core.quant.analytics.walk_forward import split_by_year
@@ -162,9 +163,40 @@ class TestWalkForwardOptimize:
         )
         robust = select_robust(results, top_k=3)
         assert len(robust) == 3
-        # 稳健候选按稳定性降序。
-        stabilities = [r.stability for r in robust]
-        assert stabilities == sorted(stabilities, reverse=True)
+        # 候选只能按训练 + 验证选择分排序，测试稳定性不得反向参与选择。
+        scores = [r.selection_score for r in robust]
+        assert scores == sorted(scores, reverse=True)
+
+    def test_test_scores_cannot_change_deployed_params(self):
+        dates = _dates(5, 2016)
+
+        def evaluator(test_winner):
+            def evaluate(params, segment):
+                year = pd.DatetimeIndex(segment).year.min()
+                if year == 2020:
+                    calmar = 100.0 if params["label"] == test_winner else -100.0
+                else:
+                    calmar = 2.0 if params["label"] == "A" else 1.0
+                return {
+                    "calmar": calmar,
+                    "annualized_return": 0.1,
+                    "win_rate_lower_bound": 0.4,
+                    "trade_count": 50,
+                }
+
+            return evaluate
+
+        first = walk_forward_deploy(
+            evaluator("A"), {"label": ["A", "B"]}, dates
+        )
+        second = walk_forward_deploy(
+            evaluator("B"), {"label": ["A", "B"]}, dates
+        )
+
+        assert [window.selected_params for window in first.windows] == [
+            window.selected_params for window in second.windows
+        ]
+        assert first.windows[0].selected_params == {"label": "A"}
 
     def test_deterministic(self):
         dates = _dates(8, 2016)

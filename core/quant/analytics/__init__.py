@@ -13,6 +13,7 @@ from core.quant.analytics.optimizer import (
     grid_search,
     objective_score,
     select_robust,
+    walk_forward_deploy,
     walk_forward_optimize,
 )
 from core.quant.analytics.report import build_report, to_json, to_markdown
@@ -28,6 +29,7 @@ __all__ = [
     "grid_search",
     "objective_score",
     "select_robust",
+    "walk_forward_deploy",
     "walk_forward_optimize",
     "build_report",
     "to_json",

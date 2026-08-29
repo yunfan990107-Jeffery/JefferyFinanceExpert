@@ -232,7 +232,7 @@ git commit -m "fix: 以完整交易周期统计策略胜率"
 - 修改：`core/quant/analytics/optimizer.py`
 - 测试：`tests/quant/analytics/test_optimizer.py`
 
-- [ ] **步骤 1：编写失败测试**
+- [x] **步骤 1：编写失败测试**
 
 ```python
 def test_test_scores_cannot_change_selected_params():
@@ -241,15 +241,15 @@ def test_test_scores_cannot_change_selected_params():
     assert [x.selected_params for x in first.windows] == [x.selected_params for x in second.windows]
 ```
 
-- [ ] **步骤 2：确认失败**
+- [x] **步骤 2：确认失败**
 
 运行：`pytest tests/quant/analytics/test_optimizer.py -q`
 
-- [ ] **步骤 3：最小实现**
+- [x] **步骤 3：最小实现**
 
 每个窗口只根据该窗口的训练和验证结果选一个参数，冻结后运行紧随其后的测试段。测试结果只进入 `OOSWindowResult`，不参与参数排序；最终按日期拼接所有 OOS 段。删除或改写按 `test_score_mean` 排序的 `select_robust` 行为。
 
-- [ ] **步骤 4：验证通过**
+- [x] **步骤 4：验证通过**
 
 运行：`pytest tests/quant/analytics/test_optimizer.py tests/quant/analytics/test_walk_forward.py -q`
 
