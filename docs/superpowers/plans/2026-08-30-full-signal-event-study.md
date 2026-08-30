@@ -36,7 +36,7 @@
 
 预期：全部通过。
 
-- [ ] **步骤 5：提交**
+- [x] **步骤 5：提交**
 
 运行：`git add core/quant/service.py tests/quant/integration/test_zg_exit_execution.py && git commit -m "feat: 支持无持仓上限事件执行"`
 
@@ -46,27 +46,27 @@
 - 修改：`core/quant/research/matrix.py`
 - 测试：`tests/quant/research/test_matrix.py`
 
-- [ ] **步骤 1：编写失败测试**
+- [x] **步骤 1：编写失败测试**
 
 验证 `event_metrics` 对给定盈利、亏损和持平事件计算闭合事件数、胜率、平均/中位收益、盈亏因子和平均持有期；验证 `run_matrix`/CLI 接受 `mode="event"`，且事件模式使用无限持仓覆盖和固定名义金额。
 
-- [ ] **步骤 2：运行测试验证失败**
+- [x] **步骤 2：运行测试验证失败**
 
 运行：`.venv/Scripts/python.exe -m pytest tests/quant/research/test_matrix.py -q`
 
 预期：事件指标函数或 `mode` 参数不存在。
 
-- [ ] **步骤 3：实现最少代码**
+- [x] **步骤 3：实现最少代码**
 
 增加 `portfolio` 与 `event` 两种模式。事件模式初始虚拟现金为 1 万亿元、单事件目标名义金额为 10 万元；输出 `signal_count`、`buy_event_count`、`closed_event_count`、`event_win_rate`、`event_win_rate_lower_bound`、`average_event_return`、`median_event_return`、`event_profit_factor`、`average_holding_days`。README 明确组合净值不参与事件研究排名。
 
-- [ ] **步骤 4：运行测试验证通过**
+- [x] **步骤 4：运行测试验证通过**
 
 运行：`.venv/Scripts/python.exe -m pytest tests/quant/research/test_matrix.py tests/quant/analytics/test_metrics.py -q`
 
 预期：全部通过。
 
-- [ ] **步骤 5：提交**
+- [x] **步骤 5：提交**
 
 运行：`git add core/quant/research/matrix.py tests/quant/research/test_matrix.py && git commit -m "feat: 增加全量信号事件研究模式"`
 

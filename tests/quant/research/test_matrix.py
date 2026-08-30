@@ -2,14 +2,19 @@ from __future__ import annotations
 
 from datetime import date
 
+import pandas as pd
 import pytest
 
 from core.quant.contracts import Fill, OrderSide
 from core.quant.engine.corporate_actions import CorporateActionEvent
 from core.quant.research.matrix import (
     ENGINE_BAR_COLUMNS,
+    _write_event_readme,
     closed_episode_rows,
     closed_trade_rows,
+    count_entry_signals,
+    event_metrics,
+    research_mode,
     strategy_matrix,
     write_strategy_snapshots,
 )
@@ -116,3 +121,91 @@ def test_closed_episode_rows_merge_partial_exits_and_corporate_actions() -> None
     assert rows[0]["exit_reason"] == "didi_stop"
     assert rows[0]["quantity_sold"] == 200
     assert rows[0]["net_pnl"] == pytest.approx(4.46)
+
+
+def test_event_metrics_use_complete_episodes_and_net_profit() -> None:
+    trades = [
+        {"net_pnl": 100.0, "return_pct": 10.0, "holding_days": 2},
+        {"net_pnl": -50.0, "return_pct": -5.0, "holding_days": 4},
+        {"net_pnl": 0.0, "return_pct": 0.0, "holding_days": 6},
+    ]
+
+    metrics = event_metrics(trades, signal_count=5, buy_event_count=4)
+
+    assert metrics["signal_count"] == 5.0
+    assert metrics["buy_event_count"] == 4.0
+    assert metrics["closed_event_count"] == 3.0
+    assert metrics["event_win_rate"] == pytest.approx(1 / 3)
+    assert 0.0 < metrics["event_win_rate_lower_bound"] < 1 / 3
+    assert metrics["average_event_return"] == pytest.approx(5 / 3)
+    assert metrics["median_event_return"] == 0.0
+    assert metrics["event_profit_factor"] == 2.0
+    assert metrics["average_holding_days"] == 4.0
+
+
+def test_event_research_mode_removes_cross_stock_limit_with_fixed_notional() -> None:
+    mode = research_mode("event")
+
+    assert mode.initial_capital == 1_000_000_000_000.0
+    assert mode.ignore_position_limit is True
+    assert mode.fixed_entry_notional == 100_000.0
+
+
+def test_portfolio_research_mode_preserves_existing_execution_defaults() -> None:
+    mode = research_mode("portfolio")
+
+    assert mode.initial_capital == 1_000_000.0
+    assert mode.ignore_position_limit is False
+    assert mode.fixed_entry_notional is None
+
+
+def test_unknown_research_mode_is_rejected() -> None:
+    with pytest.raises(ValueError, match="unknown research mode"):
+        research_mode("unsupported")
+
+
+def test_signal_count_excludes_factor_warmup_rows_before_sample_start() -> None:
+    spec = next(
+        item
+        for item in strategy_matrix()
+        if item.strategy_id == "b1__standard"
+    )
+    frame = pd.DataFrame(
+        {
+            "ts_code": ["600000.SH"] * 3,
+            "trade_date": [
+                date(2023, 12, 29),
+                date(2024, 1, 2),
+                date(2024, 1, 3),
+            ],
+            "zg.b1.v2.entry_hit": [True, True, False],
+        }
+    )
+
+    assert count_entry_signals(spec, frame, date(2024, 1, 1)) == 1
+
+
+def test_event_readme_handles_a_strategy_with_no_closed_events(tmp_path) -> None:
+    comparison = {
+        "strategy_id": "no-events",
+        "signal_count": 0.0,
+        "buy_event_count": 0.0,
+        "closed_event_count": 0.0,
+        "event_win_rate": None,
+        "event_win_rate_lower_bound": None,
+        "average_event_return": None,
+        "median_event_return": None,
+        "event_profit_factor": None,
+    }
+
+    _write_event_readme(
+        tmp_path,
+        [comparison],
+        date(2024, 1, 1),
+        date(2024, 12, 31),
+    )
+
+    readme = (tmp_path / "README.md").read_text(encoding="utf-8")
+    assert "闭合事件 0" in readme
+    assert "胜率 无" in readme
+    assert "平均收益 无" in readme

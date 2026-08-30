@@ -4,14 +4,20 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 from collections import Counter, defaultdict, deque
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import Any, Iterable
 
 import pandas as pd
 
-from core.quant.analytics.metrics import build_trade_episodes, compute_metrics
+from core.quant.analytics.metrics import (
+    _wilson_lower_bound,
+    build_trade_episodes,
+    compute_metrics,
+)
 from core.quant.analytics.report import build_report, to_json
 from core.quant.config import QuantSettings
 from core.quant.contracts import Fill, OrderSide
@@ -29,7 +35,7 @@ from core.quant.service import (
     _factor_warmup_start,
     _reset_order_counter,
 )
-from core.quant.strategy.evaluator import build_signal_frame
+from core.quant.strategy.evaluator import build_signal_frame, evaluate_entry
 from core.quant.strategy.loader import parse_strategy, run_identity
 from core.quant.strategy.models import StrategySpec
 from core.quant.strategy.zg_exit import (
@@ -40,6 +46,8 @@ from core.quant.strategy.zg_exit import (
 
 START_DATE = date(2016, 8, 29)
 END_DATE = date(2026, 8, 27)
+EVENT_INITIAL_CAPITAL = 1_000_000_000_000.0
+EVENT_ENTRY_NOTIONAL = 100_000.0
 DEFAULT_OUTPUT = Path(
     "research/backtests/2026-08-29-ten-year-strategy-matrix"
 )
@@ -71,6 +79,27 @@ ENGINE_BAR_COLUMNS = [
     "is_tradable",
     "is_entry_eligible",
 ]
+
+
+@dataclass(frozen=True)
+class ResearchMode:
+    name: str
+    initial_capital: float
+    ignore_position_limit: bool
+    fixed_entry_notional: float | None
+
+
+def research_mode(name: str) -> ResearchMode:
+    if name == "portfolio":
+        return ResearchMode("portfolio", 1_000_000.0, False, None)
+    if name == "event":
+        return ResearchMode(
+            "event",
+            EVENT_INITIAL_CAPITAL,
+            True,
+            EVENT_ENTRY_NOTIONAL,
+        )
+    raise ValueError(f"unknown research mode: {name}")
 
 
 def _strategy(keys: tuple[str, ...], exit_profile: str) -> StrategySpec:
@@ -222,6 +251,61 @@ def closed_episode_rows(
     return rows
 
 
+def event_metrics(
+    trades: list[dict[str, Any]],
+    *,
+    signal_count: int,
+    buy_event_count: int,
+) -> dict[str, float]:
+    """汇总完整闭合事件；持平事件计入样本但不计为胜利。"""
+    count = len(trades)
+    if count == 0:
+        return {
+            "signal_count": float(signal_count),
+            "buy_event_count": float(buy_event_count),
+            "closed_event_count": 0.0,
+            "event_win_rate": float("nan"),
+            "event_win_rate_lower_bound": float("nan"),
+            "average_event_return": float("nan"),
+            "median_event_return": float("nan"),
+            "event_profit_factor": float("nan"),
+            "average_holding_days": float("nan"),
+        }
+
+    net_pnls = pd.Series([float(row["net_pnl"]) for row in trades])
+    returns = pd.Series([float(row["return_pct"]) for row in trades])
+    holding_days = pd.Series([float(row["holding_days"]) for row in trades])
+    wins = int((net_pnls > 0).sum())
+    gross_profit = float(net_pnls[net_pnls > 0].sum())
+    gross_loss = abs(float(net_pnls[net_pnls < 0].sum()))
+    profit_factor = (
+        gross_profit / gross_loss
+        if gross_loss > 0
+        else (float("inf") if gross_profit > 0 else float("nan"))
+    )
+    return {
+        "signal_count": float(signal_count),
+        "buy_event_count": float(buy_event_count),
+        "closed_event_count": float(count),
+        "event_win_rate": wins / count,
+        "event_win_rate_lower_bound": _wilson_lower_bound(wins, count),
+        "average_event_return": float(returns.mean()),
+        "median_event_return": float(returns.median()),
+        "event_profit_factor": profit_factor,
+        "average_holding_days": float(holding_days.mean()),
+    }
+
+
+def count_entry_signals(
+    spec: StrategySpec,
+    signal_frame: pd.DataFrame,
+    sample_start: date,
+) -> int:
+    entries = evaluate_entry(spec, signal_frame).fillna(False).astype(bool)
+    in_sample = signal_frame["trade_date"] >= sample_start
+    return int((entries & in_sample).sum())
+
+
 def _write_csv(path: Path, rows: list[dict[str, Any]]) -> None:
     if not rows:
         path.write_text("", encoding="utf-8-sig")
@@ -246,7 +330,27 @@ def _case_rows(trades: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _percent(value: Any) -> str:
-    return "无" if value is None else f"{float(value) * 100:.2f}%"
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return "无"
+    return f"{number * 100:.2f}%" if math.isfinite(number) else "无"
+
+
+def _percentage_points(value: Any) -> str:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return "无"
+    return f"{number:.4f}%" if math.isfinite(number) else "无"
+
+
+def _rank_number(value: Any) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return float("-inf")
+    return number if math.isfinite(number) else float("-inf")
 
 
 def _analysis_markdown(
@@ -255,6 +359,7 @@ def _analysis_markdown(
     fills: list[Fill],
     trades: list[dict[str, Any]],
     cases: list[dict[str, Any]],
+    mode: str,
 ) -> str:
     buy_fills = [fill for fill in fills if fill.side == OrderSide.BUY]
     exits = Counter(
@@ -270,8 +375,15 @@ def _analysis_markdown(
         "",
         f"- 买入组合：{factor_names}（同日 AND）",
         f"- 卖出体系：{spec.exit_profile}",
+        f"- 研究模式：{mode}",
+        f"- 原始信号数：{metrics.get('signal_count')}",
         f"- 买入成交次数：{len(buy_fills)}",
         f"- 完整持仓周期明细：{len(trades)}",
+        f"- 事件胜率：{_percent(metrics.get('event_win_rate'))}",
+        f"- 事件胜率 95% Wilson 下限：{_percent(metrics.get('event_win_rate_lower_bound'))}",
+        f"- 事件平均收益率：{metrics.get('average_event_return')}%",
+        f"- 事件中位收益率：{metrics.get('median_event_return')}%",
+        f"- 事件盈亏因子：{metrics.get('event_profit_factor')}",
         f"- 总收益：{_percent(metrics.get('total_return'))}",
         f"- 年化收益：{_percent(metrics.get('annualized_return'))}",
         f"- 最大回撤：{_percent(metrics.get('max_drawdown'))}",
@@ -341,8 +453,10 @@ def run_matrix(
     start: date = START_DATE,
     end: date = END_DATE,
     settings: QuantSettings | None = None,
+    mode: str = "portfolio",
 ) -> list[dict[str, Any]]:
     settings = settings or QuantSettings.from_env()
+    mode_config = research_mode(mode)
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     specs = strategy_matrix()
@@ -385,7 +499,7 @@ def run_matrix(
     print("[matrix] building shared market view", flush=True)
     engine = BacktestEngine(
         bars,
-        1_000_000,
+        mode_config.initial_capital,
         cost_model,
         valuation_field="close",
         corporate_actions=CorporateActionBook(
@@ -404,6 +518,7 @@ def run_matrix(
         signal_frame["entry_score"] = signal_frame[score_columns].mean(
             axis=1, skipna=False
         )
+        signal_count = count_entry_signals(spec, signal_frame, start)
         exit_rules = _ExitRules(
             spec,
             signal_frame,
@@ -411,7 +526,14 @@ def run_matrix(
             zg_frames=zg_frames,
             brick_signals=brick_signals,
         )
-        executor = _SignalExecutor(spec, signal_frame, exit_rules, cost_model)
+        executor = _SignalExecutor(
+            spec,
+            signal_frame,
+            exit_rules,
+            cost_model,
+            ignore_position_limit=mode_config.ignore_position_limit,
+            fixed_entry_notional=mode_config.fixed_entry_notional,
+        )
         result = engine.run(executor)
         metrics = compute_metrics(
             result.equity_curve,
@@ -427,7 +549,20 @@ def run_matrix(
                 for fill in result.fills
             )
         )
-        run_id = f"matrix-{spec.strategy_id}-{start:%Y%m%d}-{end:%Y%m%d}"
+        trades = closed_episode_rows(
+            result.fills,
+            result.corporate_actions,
+        )
+        metrics.update(
+            event_metrics(
+                trades,
+                signal_count=signal_count,
+                buy_event_count=sum(
+                    fill.side == OrderSide.BUY for fill in result.fills
+                ),
+            )
+        )
+        run_id = f"matrix-{mode}-{spec.strategy_id}-{start:%Y%m%d}-{end:%Y%m%d}"
         report = build_report(
             run_id=run_id,
             strategy_id=spec.strategy_id,
@@ -444,6 +579,12 @@ def run_matrix(
             sample_end=end.isoformat(),
             fill_at=spec.execution.fill_at,
         )
+        report["research_mode"] = {
+            "name": mode_config.name,
+            "initial_capital": mode_config.initial_capital,
+            "ignore_position_limit": mode_config.ignore_position_limit,
+            "fixed_entry_notional": mode_config.fixed_entry_notional,
+        }
         report["trades"] = [
             {
                 "trade_id": fill.order_id,
@@ -471,15 +612,18 @@ def run_matrix(
         ]
         directory = output / spec.strategy_id
         (directory / "report.json").write_text(to_json(report), encoding="utf-8")
-        trades = closed_episode_rows(
-            result.fills,
-            result.corporate_actions,
-        )
         cases = _case_rows(trades)
         _write_csv(directory / "trades.csv", trades)
         _write_csv(directory / "cases.csv", cases)
         (directory / "analysis.md").write_text(
-            _analysis_markdown(spec, report["metrics"], result.fills, trades, cases),
+            _analysis_markdown(
+                spec,
+                report["metrics"],
+                result.fills,
+                trades,
+                cases,
+                mode,
+            ),
             encoding="utf-8",
         )
         comparisons.append(
@@ -493,7 +637,7 @@ def run_matrix(
 
     _write_csv(output / "comparison.csv", comparisons)
     _write_catalog(output, specs)
-    _write_readme(output, comparisons, start, end)
+    _write_readme(output, comparisons, start, end, mode)
     repository.close()
     return comparisons
 
@@ -534,7 +678,11 @@ def _write_readme(
     comparisons: list[dict[str, Any]],
     start: date,
     end: date,
+    mode: str,
 ) -> None:
+    if mode == "event":
+        _write_event_readme(output, comparisons, start, end)
+        return
     ranked = sorted(
         comparisons,
         key=lambda row: float(row.get("calmar") or float("-inf")),
@@ -588,13 +736,61 @@ def _write_readme(
     (output / "README.md").write_text("\n".join(lines), encoding="utf-8")
 
 
+def _write_event_readme(
+    output: Path,
+    comparisons: list[dict[str, Any]],
+    start: date,
+    end: date,
+) -> None:
+    ranked = sorted(
+        comparisons,
+        key=lambda row: _rank_number(row.get("event_win_rate_lower_bound")),
+        reverse=True,
+    )
+    lines = [
+        "# B1 v2、砖型图、双上五全量信号事件研究",
+        "",
+        f"样本期：{start.isoformat()} 至 {end.isoformat()}。共 {len(comparisons)} 组。",
+        "",
+        "本研究不设跨股票持仓数量限制，每个合格信号均有资格入场；同一股票持仓期间不重复开仓。每个事件按 10 万元目标名义金额计算，并保留真实交易费用、滑点、涨跌停、停牌、容量和公司行动约束。",
+        "",
+        "研究账户的 1 万亿元虚拟现金仅用于消除事件间资金竞争，因此组合总收益、年化与资金利用率不用于策略排序。胜率只统计已完全退出且净收益大于 0 的完整持仓周期。",
+        "",
+        "## 按 95% Wilson 胜率下限排序",
+        "",
+    ]
+    for index, row in enumerate(ranked, 1):
+        lines.append(
+            f"{index}. {row['strategy_id']}：信号 {int(row['signal_count'])}，"
+            f"买入事件 {int(row['buy_event_count'])}，闭合事件 {int(row['closed_event_count'])}，"
+            f"胜率 {_percent(row.get('event_win_rate'))}，"
+            f"95% 下限 {_percent(row.get('event_win_rate_lower_bound'))}，"
+            f"平均收益 {_percentage_points(row.get('average_event_return'))}，"
+            f"中位收益 {_percentage_points(row.get('median_event_return'))}，"
+            f"盈亏因子 {row.get('event_profit_factor') if row.get('event_profit_factor') is not None else '无'}。"
+        )
+    lines.extend(
+        [
+            "",
+            "详细数字见 comparison.csv；每个子目录包含策略快照、逐事件交易、案例、原始报告与退出原因分析。",
+            "",
+        ]
+    )
+    (output / "README.md").write_text("\n".join(lines), encoding="utf-8")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--start", type=date.fromisoformat, default=START_DATE)
     parser.add_argument("--end", type=date.fromisoformat, default=END_DATE)
+    parser.add_argument(
+        "--mode",
+        choices=("portfolio", "event"),
+        default="portfolio",
+    )
     args = parser.parse_args(argv)
-    run_matrix(args.output, args.start, args.end)
+    run_matrix(args.output, args.start, args.end, mode=args.mode)
     return 0
 
 
