@@ -97,6 +97,6 @@
 
 将胜率、置信下限、平均/中位收益、盈亏因子、样本量、退出原因和异常样本写入研究 README 与规划发现文件。
 
-- [ ] **步骤 5：提交并推送**
+- [x] **步骤 5：提交并推送**
 
 运行：`git add core tests docs research/backtests/2026-08-30-full-signal-event-study && git commit -m "research: 完成全量信号事件研究" && git push origin main`
