@@ -16,21 +16,21 @@
 - 修改：`core/quant/service.py`
 - 测试：`tests/quant/integration/test_zg_exit_execution.py`
 
-- [ ] **步骤 1：编写失败测试**
+- [x] **步骤 1：编写失败测试**
 
 构造最大持仓数为 1、同日两只股票均有信号的执行器；传入 `ignore_position_limit=True` 与 `fixed_entry_notional=100_000` 后，断言生成两笔买单且每笔数量按一手向下取整。另构造已有股票持仓，断言重复信号不会生成加仓单。
 
-- [ ] **步骤 2：运行测试验证失败**
+- [x] **步骤 2：运行测试验证失败**
 
 运行：`.venv/Scripts/python.exe -m pytest tests/quant/integration/test_zg_exit_execution.py -q`
 
 预期：`_SignalExecutor` 尚不接受事件研究参数。
 
-- [ ] **步骤 3：实现最少代码**
+- [x] **步骤 3：实现最少代码**
 
 给 `_SignalExecutor.__init__` 增加仅供研究编排层使用的 `ignore_position_limit: bool = False`、`fixed_entry_notional: float | None = None`。默认路径保持原样；事件路径跳过跨股票持仓数检查，并按 `floor(notional / price / lot_size) * lot_size` 下单。已有同股持仓判断保持不变。
 
-- [ ] **步骤 4：运行测试验证通过**
+- [x] **步骤 4：运行测试验证通过**
 
 运行：`.venv/Scripts/python.exe -m pytest tests/quant/integration/test_zg_exit_execution.py tests/quant/integration/test_end_to_end.py -q`
 

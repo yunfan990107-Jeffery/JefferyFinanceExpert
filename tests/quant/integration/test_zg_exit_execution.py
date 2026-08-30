@@ -18,6 +18,11 @@ class _Rules:
         return ExitAction("s1_small", 0.5)
 
 
+class _NoExitRules:
+    def should_exit(self, *args):
+        return None
+
+
 class _Market:
     def __init__(self, trade_date: date):
         self._bar = pd.Series(
@@ -37,6 +42,40 @@ class _Market:
         return {"600000.SH": 10.0}
 
 
+class _TwoStockMarket:
+    def __init__(self, trade_date: date):
+        self._bars = {
+            "600000.SH": pd.Series(
+                {
+                    "ts_code": "600000.SH",
+                    "trade_date": trade_date,
+                    "open": 10.0,
+                    "close": 10.0,
+                    "continuous_close": 10.0,
+                    "is_entry_eligible": True,
+                }
+            ),
+            "000001.SZ": pd.Series(
+                {
+                    "ts_code": "000001.SZ",
+                    "trade_date": trade_date,
+                    "open": 20.0,
+                    "close": 20.0,
+                    "continuous_close": 20.0,
+                    "is_entry_eligible": True,
+                }
+            ),
+        }
+
+    def bar(self, trade_date, ts_code):
+        return self._bars[ts_code]
+
+    def close_prices(self, trade_date, field="close"):
+        return {
+            code: float(bar[field]) for code, bar in self._bars.items()
+        }
+
+
 def _spec(fill_at: str = "next_open") -> StrategySpec:
     return StrategySpec.model_validate(
         {
@@ -47,6 +86,26 @@ def _spec(fill_at: str = "next_open") -> StrategySpec:
             "entry": {"field": "price.ma.ma", "op": "gt", "value": 100},
             "exit_profile": "zg_swing_v1",
             "execution": {"signal_at": "close", "fill_at": fill_at},
+        }
+    )
+
+
+def _event_spec() -> StrategySpec:
+    return StrategySpec.model_validate(
+        {
+            "strategy_id": "event-study",
+            "version": "1.0.0",
+            "universe": "current_mainboard_non_st",
+            "factors": [{"name": "price.ma", "version": "1.0.0"}],
+            "entry": {"field": "price.ma.ma", "op": "gt", "value": 100},
+            "exit_profile": "zg_swing_v1",
+            "ranking": {"field": "price.ma.ma", "direction": "desc"},
+            "portfolio": {
+                "max_positions": 1,
+                "target_weight": 1.0,
+                "initial_capital": 100_000,
+            },
+            "execution": {"signal_at": "close", "fill_at": "next_open"},
         }
     )
 
@@ -141,3 +200,68 @@ def test_same_close_strategy_marks_entry_and_exit_orders_for_close() -> None:
 
     assert len(orders) == 1
     assert orders[0].price_field == "continuous_close"
+
+
+def test_event_mode_ignores_cross_stock_position_limit_and_uses_fixed_notional() -> None:
+    trade_date = date(2024, 1, 3)
+    signal_frame = pd.DataFrame(
+        {
+            "ts_code": ["600000.SH", "000001.SZ"],
+            "trade_date": [trade_date, trade_date],
+            "price.ma.ma": [200.0, 190.0],
+        }
+    )
+    executor = _SignalExecutor(
+        _event_spec(),
+        signal_frame,
+        _NoExitRules(),
+        CostModel(),
+        ignore_position_limit=True,
+        fixed_entry_notional=100_000.0,
+    )
+
+    orders = executor(
+        trade_date,
+        Portfolio(1_000_000_000_000.0),
+        _TwoStockMarket(trade_date),
+    )
+
+    assert [(order.ts_code, order.quantity) for order in orders] == [
+        ("600000.SH", 10_000),
+        ("000001.SZ", 5_000),
+    ]
+
+
+def test_event_mode_does_not_reenter_a_stock_that_is_already_open() -> None:
+    trade_date = date(2024, 1, 3)
+    signal_frame = pd.DataFrame(
+        {
+            "ts_code": ["600000.SH", "000001.SZ"],
+            "trade_date": [trade_date, trade_date],
+            "price.ma.ma": [200.0, 190.0],
+        }
+    )
+    executor = _SignalExecutor(
+        _event_spec(),
+        signal_frame,
+        _NoExitRules(),
+        CostModel(),
+        ignore_position_limit=True,
+        fixed_entry_notional=100_000.0,
+    )
+    portfolio = Portfolio(1_000_000_000_000.0)
+    portfolio.positions["600000.SH"] = Position(
+        shares=100,
+        cost_amount=1_000.0,
+        last_buy_date=date(2024, 1, 2),
+    )
+
+    orders = executor(
+        trade_date,
+        portfolio,
+        _TwoStockMarket(trade_date),
+    )
+
+    assert [order.ts_code for order in orders if order.side == OrderSide.BUY] == [
+        "000001.SZ"
+    ]

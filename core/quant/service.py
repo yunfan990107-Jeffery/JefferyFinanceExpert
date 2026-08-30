@@ -292,6 +292,9 @@ class _SignalExecutor:
         signal_frame: pd.DataFrame,
         exit_rules: _ExitRules,
         cost_model: CostModel,
+        *,
+        ignore_position_limit: bool = False,
+        fixed_entry_notional: float | None = None,
     ) -> None:
         self._spec = spec
         self._exit_rules = exit_rules
@@ -301,6 +304,10 @@ class _SignalExecutor:
         self._target_weight = (
             spec.portfolio.target_weight if spec.portfolio is not None else 0.1
         )
+        if fixed_entry_notional is not None and fixed_entry_notional <= 0:
+            raise ValueError("fixed_entry_notional must be positive")
+        self._ignore_position_limit = ignore_position_limit
+        self._fixed_entry_notional = fixed_entry_notional
         self._lot_size = cost_model.lot_size
         self._price_field = (
             "continuous_close"
@@ -393,7 +400,7 @@ class _SignalExecutor:
             if position.total_shares > 0
         )
         for ts_code, score in self._candidates.get(trade_date, []):
-            if held >= self._max_positions:
+            if not self._ignore_position_limit and held >= self._max_positions:
                 break
             existing = portfolio.positions.get(ts_code)
             if existing is not None and existing.total_shares > 0:
@@ -401,12 +408,18 @@ class _SignalExecutor:
             bar = market.bar(trade_date, ts_code)
             if bar is None or not bool(bar.get("is_entry_eligible", False)):
                 continue
-            quantity = shares_for_target(
-                equity,
-                self._target_weight,
-                float(bar[self._valuation_field]),
-                self._lot_size,
-            )
+            price = float(bar[self._valuation_field])
+            if self._fixed_entry_notional is None:
+                quantity = shares_for_target(
+                    equity,
+                    self._target_weight,
+                    price,
+                    self._lot_size,
+                )
+            else:
+                quantity = int(
+                    self._fixed_entry_notional / price / self._lot_size
+                ) * self._lot_size
             if quantity <= 0:
                 continue
             orders.append(
