@@ -13,6 +13,10 @@ cache/
 *.duckdb.wal
 data/quant/
 
+# 全量事件研究的高容量原始明细（本地保留，Git 仅存摘要与案例）
+research/backtests/2026-08-30-full-signal-event-study/*/report.json
+research/backtests/2026-08-30-full-signal-event-study/*/trades.csv
+
 # Python
 __pycache__/
 *.pyc

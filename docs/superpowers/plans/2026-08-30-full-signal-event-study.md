@@ -77,23 +77,23 @@
 - 修改：`.planning/full_signal_event_study_20260830/findings.md`
 - 修改：`.planning/full_signal_event_study_20260830/progress.md`
 
-- [ ] **步骤 1：运行相关测试与全量后端测试**
+- [x] **步骤 1：运行相关测试与全量后端测试**
 
 运行：`.venv/Scripts/python.exe -m pytest -q`
 
 预期：全部通过。
 
-- [ ] **步骤 2：执行最近十年事件研究**
+- [x] **步骤 2：执行最近十年事件研究**
 
 运行：`.venv/Scripts/python.exe -m core.quant.research.matrix --mode event --output research/backtests/2026-08-30-full-signal-event-study --start 2016-08-29 --end 2026-08-27`
 
 预期：11 组策略全部生成报告、逐事件明细和比较表。
 
-- [ ] **步骤 3：校验结果**
+- [x] **步骤 3：校验结果**
 
 确认每组 `buy_event_count <= signal_count`、`closed_event_count <= buy_event_count`、胜率位于 0 到 1、组合净值未用于事件排序，并抽查同一股票事件时间不重叠。
 
-- [ ] **步骤 4：记录分析结论**
+- [x] **步骤 4：记录分析结论**
 
 将胜率、置信下限、平均/中位收益、盈亏因子、样本量、退出原因和异常样本写入研究 README 与规划发现文件。
 

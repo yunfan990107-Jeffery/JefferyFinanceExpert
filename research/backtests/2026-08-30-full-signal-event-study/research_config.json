@@ -1,0 +1,13 @@
+{
+  "mode": "event",
+  "sample_start": "2016-08-29",
+  "sample_end": "2026-08-27",
+  "signal_at": "close",
+  "fill_at": "next_open",
+  "ignore_cross_stock_position_limit": true,
+  "allow_same_stock_reentry_while_open": false,
+  "fixed_entry_notional": 100000.0,
+  "research_initial_capital": 1000000000000.0,
+  "win_definition": "closed episode net_pnl > 0",
+  "raw_artifacts": "local_only"
+}

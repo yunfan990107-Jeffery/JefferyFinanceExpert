@@ -1,0 +1,43 @@
+{
+  "strategy_id": "brick_double5__ultrashort",
+  "version": "2.0.0",
+  "universe": "current_mainboard_non_st",
+  "factors": [
+    {
+      "name": "zg.brick.v1",
+      "params": {}
+    },
+    {
+      "name": "price_volume.double_up_five.v1",
+      "params": {}
+    }
+  ],
+  "entry": {
+    "all": [
+      {
+        "field": "zg.brick.v1.strong_entry_signal",
+        "op": "eq",
+        "value": true
+      },
+      {
+        "field": "price_volume.double_up_five.v1.hit",
+        "op": "eq",
+        "value": true
+      }
+    ]
+  },
+  "exit_profile": "zg_brick_ultrashort_v2",
+  "ranking": {
+    "field": "entry_score",
+    "direction": "desc"
+  },
+  "portfolio": {
+    "max_positions": 10,
+    "target_weight": 0.1,
+    "initial_capital": 1000000.0
+  },
+  "execution": {
+    "signal_at": "close",
+    "fill_at": "next_open"
+  }
+}

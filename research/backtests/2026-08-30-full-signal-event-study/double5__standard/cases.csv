@@ -1,0 +1,4 @@
+﻿case_type,ts_code,entry_date,exit_date,quantity_bought,quantity_sold,entry_price,exit_price,gross_pnl,net_pnl,return_pct,holding_days,exit_reason
+最佳,601360.SH,2017-06-09,2018-01-09,11300,11300,8.8088,57.2913,547852.38,547334.48,549.8669,214,didi_stop
+最差,002680.SZ,2018-07-13,2018-11-09,4100,4100,23.9139,2.8771,-86250.88,-86287.39,-88.0062,119,signal_candle_stop
+典型,002497.SZ,2016-08-30,2016-09-01,14100,14100,7.017,6.993,-338.4,-439.06,-0.4438,2,yellow_line_break
