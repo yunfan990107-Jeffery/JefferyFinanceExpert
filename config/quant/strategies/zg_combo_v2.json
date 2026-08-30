@@ -3,13 +3,13 @@
   "version": "2.0.0",
   "universe": "current_mainboard_non_st",
   "factors": [
-    {"name": "zg.b1.v1", "version": "1.0.0", "params": {}},
+    {"name": "zg.b1.v2", "version": "2.0.0", "params": {}},
     {"name": "zg.brick.v1", "version": "1.0.0", "params": {}},
     {"name": "price_volume.double_up_five.v1", "version": "1.0.0", "params": {}}
   ],
   "entry": {
     "all": [
-      {"field": "zg.b1.v1.strict_hit_4_of_4", "op": "eq", "value": true},
+      {"field": "zg.b1.v2.entry_hit", "op": "eq", "value": true},
       {"field": "zg.brick.v1.strong_entry_signal", "op": "eq", "value": true},
       {"field": "price_volume.double_up_five.v1.hit", "op": "eq", "value": true}
     ]

@@ -45,12 +45,12 @@ DEFAULT_OUTPUT = Path(
 )
 
 _FACTORS = {
-    "b1": "zg.b1.v1",
+    "b1": "zg.b1.v2",
     "brick": "zg.brick.v1",
     "double5": "price_volume.double_up_five.v1",
 }
 _ENTRY_FIELDS = {
-    "b1": "zg.b1.v1.strict_hit_4_of_4",
+    "b1": "zg.b1.v2.entry_hit",
     "brick": "zg.brick.v1.strong_entry_signal",
     "double5": "price_volume.double_up_five.v1.hit",
 }
@@ -366,8 +366,8 @@ def run_matrix(
     signal_columns = [
         "ts_code",
         "trade_date",
-        "zg.b1.v1.strict_hit_4_of_4",
-        "zg.b1.v1.score_0_100",
+        "zg.b1.v2.entry_hit",
+        "zg.b1.v2.score_0_100",
         "zg.brick.v1.strong_entry_signal",
         "zg.brick.v1.is_red",
         "zg.brick.v1.red_to_green",
@@ -504,7 +504,7 @@ def _write_catalog(output: Path, specs: list[StrategySpec]) -> None:
         "",
         "## 买入规则",
         "",
-        "- B1：白线高于黄线、J 小于 16、收盘在黄线上、近 5 日出现过 2.4 倍于 30 日均量，四项全部满足。",
+        "- B1 v2：原严格四项全部满足，且信号日为实体不超过 3% 的缩量小阳线，此前 10 个交易日没有 S1 放量大阴线。",
         "- 砖型图：绿转红、收盘在黄线上、砖型强度大于 0.67，三项全部满足。",
         "- 双上五：近 5 日发生过向上突破 MA5、当前收盘在 MA5 上、当前成交量大于 5 日均量，三项全部满足。",
         "- 组合策略：各主项必须在同一个交易日同时成立。",

@@ -48,21 +48,21 @@
 - 测试：`tests/quant/research/test_matrix.py`
 - 测试：`tests/quant/strategy/test_loader.py`
 
-- [ ] **步骤 1：编写失败测试**
+- [x] **步骤 1：编写失败测试**
 
 验证实时 B1 在缺少缩量小阳线或最近 10 日存在 S1 时不命中，并验证矩阵和 v2 配置引用 `zg.b1.v2.entry_hit`。
 
-- [ ] **步骤 2：运行测试验证失败**
+- [x] **步骤 2：运行测试验证失败**
 
 运行：`.venv/Scripts/python.exe -m pytest tests/test_research_zg.py tests/quant/research/test_matrix.py tests/quant/strategy/test_loader.py -q`
 
 预期：旧 B1 与矩阵仍使用 v1 口径。
 
-- [ ] **步骤 3：实现最少代码**
+- [x] **步骤 3：实现最少代码**
 
 让 `screen_B1` 返回七项严格检查；矩阵和新策略显式引用 v2 的 `entry_hit`，旧 v1 文件不修改。
 
-- [ ] **步骤 4：运行相关与全量测试**
+- [x] **步骤 4：运行相关与全量测试**
 
 运行：`.venv/Scripts/python.exe -m pytest -q`
 

@@ -36,6 +36,38 @@ def test_every_non_empty_buy_factor_combination_is_present() -> None:
     assert len(combinations) == 7
 
 
+def test_matrix_uses_b1_v2_entry_filter() -> None:
+    b1_specs = [
+        spec
+        for spec in strategy_matrix()
+        if any(factor.name.startswith("zg.b1") for factor in spec.factors)
+    ]
+
+    assert b1_specs
+    assert all(
+        any(factor.name == "zg.b1.v2" for factor in spec.factors)
+        for spec in b1_specs
+    )
+    assert all(
+        "zg.b1.v2.entry_hit" in spec.model_dump_json()
+        for spec in b1_specs
+    )
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "config/quant/strategies/zg_b1_only_v2.json",
+        "config/quant/strategies/zg_combo_v2.json",
+    ],
+)
+def test_v2_strategy_configs_use_b1_v2(path: str) -> None:
+    spec = load_strategy(path)
+
+    assert any(factor.name == "zg.b1.v2" for factor in spec.factors)
+    assert "zg.b1.v2.entry_hit" in spec.model_dump_json()
+
+
 def test_matrix_market_view_keeps_volume_for_capacity_checks() -> None:
     assert "volume_shares" in ENGINE_BAR_COLUMNS
 

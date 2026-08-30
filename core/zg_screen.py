@@ -23,6 +23,7 @@ from core.zg_config import (
     B1_J_THRESHOLD, B1_LOOKBACK,
     BRICK_STRONG_RATIO,
 )
+from core.quant.factors import compute_factor_by_ref
 
 DB = Path(__file__).resolve().parent.parent / "data" / "market_data.sqlite"
 
@@ -137,32 +138,37 @@ def _resolve_klines(
 # ═══════════════════════════════════════════════════════════════════
 
 def screen_B1(code: str, df: Optional[pd.DataFrame] = None) -> Dict:
-    """规则B1 少妇战法 — 5条件取4通过"""
+    """B1 v2：严格四项 + 缩量小阳线 + 前 10 日无 S1。"""
     df = _resolve_klines(code, df)
     if df is None:
         return {"hit": False, "score": 0, "details": "数据不足"}
-    c, o, h, l, v = df["close"], df["open"], df["high"], df["low"], df["volume"]
-    L = len(df) - 1
-    wl = white_line(c)
-    yl = yellow_line(c)
-    kdj = calc_kdj(h, l, c)
-    j = float(kdj["J"].iloc[L])
-    avg30 = v.rolling(30, min_periods=1).mean().replace(0, float('nan'))
-    v_ratio_series = v / avg30
-    vol_spike = (v_ratio_series.iloc[-5:].dropna() >= 2.4).any()
-    yl_v = float(yl.iloc[L])
-    wl_v = float(wl.iloc[L])
-    close_v = float(c.iloc[L])
-
+    factor_bars = pd.DataFrame(
+        {
+            "ts_code": str(code),
+            "trade_date": df["date"],
+            "open": df["open"].astype(float),
+            "close": df["close"].astype(float),
+            "pre_close": df["close"].astype(float).shift(1),
+            "volume_shares": df["volume"].astype(float),
+            "continuous_open": df["open"].astype(float),
+            "continuous_high": df["high"].astype(float),
+            "continuous_low": df["low"].astype(float),
+            "continuous_close": df["close"].astype(float),
+        }
+    )
+    factor_bars.loc[0, "pre_close"] = factor_bars.loc[0, "close"]
+    row = compute_factor_by_ref("zg.b1.v2", factor_bars).iloc[-1]
     checks = {
-        "双线多头(白>黄)": wl_v > yl_v,
-        f"KDJ超卖(J<{B1_J_THRESHOLD})": j < B1_J_THRESHOLD,
-        "价在黄线上方": close_v > yl_v,
-        "近5日出现过倍量(>2.4x)": vol_spike,
-        "阳线收盘": close_v >= float(c.iloc[L - 1]) if L >= 1 else False,
+        "双线多头(白>黄)": bool(row["white_above_yellow"]),
+        f"KDJ超卖(J<{B1_J_THRESHOLD})": bool(row["j_below_16"]),
+        "价在黄线上方": bool(row["close_above_yellow"]),
+        "近5日出现过倍量(>2.4x)": bool(row["volume_spike_2_4x"]),
+        "缩量小阳线": bool(row["small_positive_candle"])
+        and bool(row["volume_contracts"]),
+        "前10日无S1": bool(row["no_s1_previous_10"]),
     }
     passed = sum(1 for v in checks.values() if v)
-    return {"hit": passed >= 4, "score": passed, "details": f"{passed}/5"}
+    return {"hit": passed == len(checks), "score": passed, "details": f"{passed}/6"}
 
 
 def screen_Brick(code: str, df: Optional[pd.DataFrame] = None) -> Dict:
