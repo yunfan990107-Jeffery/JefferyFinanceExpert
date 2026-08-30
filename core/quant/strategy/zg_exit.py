@@ -134,12 +134,12 @@ def is_s1(
         return False
     row = frame.iloc[index]
     pre_close = float(row["pre_close"])
-    decline = (float(row["continuous_close"]) / pre_close - 1.0) * 100.0
+    decline = (float(row["close"]) / pre_close - 1.0) * 100.0
     volume = float(row["volume_shares"])
     prior_average = float(frame["volume_shares"].iloc[index - 5 : index].mean())
     return bool(
         decline <= -abs(decline_pct)
-        and float(row["continuous_close"]) < float(row["continuous_open"])
+        and float(row["close"]) < float(row["open"])
         and prior_average > 0
         and volume > prior_average * volume_ratio
         and (

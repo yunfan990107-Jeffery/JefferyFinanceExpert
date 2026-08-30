@@ -10,12 +10,12 @@ from tests.quant.factors.conftest import make_bars, random_walk_bars
 
 
 def _compute(bars, params=None):
-    return compute_factor_by_ref("zg.b1", bars, params)
+    return compute_factor_by_ref("zg.b1.v1", bars, params)
 
 
 class TestSubItems:
     def test_all_columns_present(self):
-        definition = resolve("zg.b1")
+        definition = resolve("zg.b1.v1")
         bars = make_bars([10.0] * 20)
         result = _compute(bars)
         assert list(result.columns[2:]) == [c.name for c in definition.output_columns]

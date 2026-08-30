@@ -17,21 +17,21 @@
 - 修改：`core/quant/factors/__init__.py`
 - 测试：`tests/quant/factors/test_zg_b1_v2.py`
 
-- [ ] **步骤 1：编写失败测试**
+- [x] **步骤 1：编写失败测试**
 
 验证 `entry_hit` 仅在原四项、小阳实体不超过 3%、当日缩量、前 10 日无 S1 时成立；验证最近第 10 日 S1 阻断、第 11 日 S1 不阻断。
 
-- [ ] **步骤 2：运行测试验证失败**
+- [x] **步骤 2：运行测试验证失败**
 
 运行：`.venv/Scripts/python.exe -m pytest tests/quant/factors/test_zg_b1_v2.py -q`
 
 预期：因子版本尚未注册或输出列不存在。
 
-- [ ] **步骤 3：实现最少代码**
+- [x] **步骤 3：实现最少代码**
 
 注册 `FactorDefinition(name="zg.b1", version="2.0.0")`，输出 `small_positive_candle`、`volume_contracts`、`s1_signal`、`no_s1_previous_10` 和 `entry_hit`，窗口严格使用历史数据。
 
-- [ ] **步骤 4：运行因子测试**
+- [x] **步骤 4：运行因子测试**
 
 运行：`.venv/Scripts/python.exe -m pytest tests/quant/factors -q`
 
@@ -84,4 +84,3 @@
 - [ ] **步骤 3：提交并推送**
 
 运行：`git add -A && git commit -m "feat: 增加B1缩量小阳过滤" && git push origin main`。
-

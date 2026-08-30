@@ -22,7 +22,13 @@ from core.quant.factors.registry import (
 )
 
 # 导入触发注册。
-from core.quant.factors import common, zg_b1, zg_brick, double_up_five  # noqa: E402,F401
+from core.quant.factors import (  # noqa: E402,F401
+    common,
+    double_up_five,
+    zg_b1,
+    zg_b1_v2,
+    zg_brick,
+)
 
 __all__ = [
     "FactorDefinition",

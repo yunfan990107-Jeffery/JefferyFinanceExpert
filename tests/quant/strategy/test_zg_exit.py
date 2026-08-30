@@ -52,12 +52,31 @@ def test_s1_requires_large_down_day_heavy_volume_and_white_line_break() -> None:
 def test_s1_v2_does_not_require_white_line_break() -> None:
     frame = make_bars([10.0] * 5 + [9.6], [100.0] * 5 + [200.0])
     frame.loc[5, "continuous_open"] = 10.1
+    frame.loc[5, "open"] = 10.1
     frame.loc[5, "pre_close"] = 10.0
 
     assert is_s1(
         frame,
         5,
         pd.Series([9.5] * 6),
+        require_white_break=False,
+    )
+
+
+def test_s1_decline_uses_raw_close_against_raw_pre_close() -> None:
+    frame = make_bars([10.0] * 6, [100.0] * 6)
+    frame.loc[5, "open"] = 10.0
+    frame.loc[5, "close"] = 9.7
+    frame.loc[5, "pre_close"] = 10.0
+    frame.loc[5, "continuous_open"] = 100.0
+    frame.loc[5, "continuous_close"] = 97.0
+    frame.loc[:4, "volume_shares"] = 100.0
+    frame.loc[5, "volume_shares"] = 160.0
+
+    assert is_s1(
+        frame,
+        5,
+        pd.Series([1_000.0] * 6),
         require_white_break=False,
     )
 
