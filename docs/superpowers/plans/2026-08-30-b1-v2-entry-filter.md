@@ -81,6 +81,6 @@
 
 运行：`git diff --check`，确认不包含本地数据、缓存或密钥。
 
-- [ ] **步骤 3：提交并推送**
+- [x] **步骤 3：提交并推送**
 
 运行：`git add -A && git commit -m "feat: 增加B1缩量小阳过滤" && git push origin main`。
