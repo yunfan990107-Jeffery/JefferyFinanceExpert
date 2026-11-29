@@ -50,8 +50,12 @@ def build_report(
     sample_start: str,
     sample_end: str,
     fill_at: str = "next_open",
+    entry_fill_at: str | None = None,
+    exit_fill_at: str | None = None,
 ) -> dict[str, Any]:
     """组装结构化报告字典。"""
+    effective_entry_fill_at = entry_fill_at or fill_at
+    effective_exit_fill_at = exit_fill_at or fill_at
     return {
         "run_id": run_id,
         "strategy": {
@@ -68,6 +72,8 @@ def build_report(
             "execution": {
                 "signal_at": "close",
                 "fill_at": fill_at,
+                "entry_fill_at": effective_entry_fill_at,
+                "exit_fill_at": effective_exit_fill_at,
                 "transaction_price_basis": "raw",
                 "valuation_price_basis": "raw_close",
                 "indicator_price_basis": "point_in_time_continuous",
@@ -76,19 +82,44 @@ def build_report(
         },
         "metrics": {k: _json_safe(v) for k, v in metrics.items()},
         "reject_reasons": dict(reject_reasons),
-        "limitations": _limitations_for(fill_at),
+        "limitations": _limitations_for(
+            fill_at,
+            effective_entry_fill_at,
+            effective_exit_fill_at,
+        ),
     }
 
 
-def _limitations_for(fill_at: str) -> list[dict[str, str]]:
+def _limitations_for(
+    fill_at: str,
+    entry_fill_at: str | None = None,
+    exit_fill_at: str | None = None,
+) -> list[dict[str, str]]:
     limitations = [dict(item) for item in _LIMITATIONS]
+    effective_entry_fill_at = entry_fill_at or fill_at
+    effective_exit_fill_at = exit_fill_at or fill_at
     fill_item = next(
         item for item in limitations if item["id"] == "daily_bar_fill_model"
     )
-    if fill_at == "same_close":
+    if effective_entry_fill_at == "same_close" and effective_exit_fill_at == "same_close":
         fill_item["statement"] = (
             "信号在 t 日收盘确认并按当日收盘价模拟成交；日线无法还原尾盘盘口、"
             "涨跌停队列与实际冲击成本，该口径可能高估可成交性。"
+        )
+    elif effective_entry_fill_at.startswith("same_close"):
+        fill_item["statement"] = (
+            "入场信号在 t 日收盘确认并按当日收盘价模拟成交，退出在后续交易日开盘撮合；"
+            "日线无法还原尾盘盘口、涨跌停队列与实际冲击成本。"
+        )
+        limitations.append(
+            {
+                "id": "same_close_entry_model",
+                "title": "同收盘入场为乐观研究假设",
+                "statement": (
+                    "完整日线涨幅、成交量和技术指标在收盘后才最终确认，同一收盘价入场"
+                    "可能高估可成交性；结果不可视为无前视的实盘收益。"
+                ),
+            }
         )
     return limitations
 

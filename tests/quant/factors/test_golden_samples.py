@@ -41,7 +41,7 @@ class TestB1GoldenAgainstLegacyScreen:
             ]
             legacy_passed = sum(legacy_checks)
 
-            new = compute_factor_by_ref("zg.b1", bars).iloc[-1]
+            new = compute_factor_by_ref("zg.b1.v1", bars).iloc[-1]
             assert bool(new["white_above_yellow"]) == legacy_checks[0], seed
             assert bool(new["j_below_16"]) == legacy_checks[1], seed
             assert bool(new["close_above_yellow"]) == legacy_checks[2], seed
@@ -68,7 +68,7 @@ class TestDoubleUpFiveGoldenAgainstLegacyScreen:
             )
 
             new = compute_factor_by_ref(
-                "price_volume.double_up_five", bars
+                "price_volume.double_up_five.v1", bars
             ).iloc[-1]
 
             assert bool(new["crossed_ma5_within_5d"]) == legacy_crossed, seed
@@ -82,7 +82,7 @@ class TestBrickGoldenAgainstLegacySignal:
 
         for seed in (5, 23, 88):
             bars = random_walk_bars(seed, 200)
-            new = compute_factor_by_ref("zg.brick", bars).iloc[-1]
+            new = compute_factor_by_ref("zg.brick.v1", bars).iloc[-1]
             yl_value = float(yellow_line(bars["continuous_close"]).iloc[-1])
             legacy = brick_signal(
                 bars["continuous_high"],

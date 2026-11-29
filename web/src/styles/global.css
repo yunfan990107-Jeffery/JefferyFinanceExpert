@@ -192,3 +192,23 @@ tr:hover td { background: rgba(37,99,235,0.02); }
 .watch-toggle:hover:not(:disabled) { filter: brightness(.97); }
 .watch-toggle:disabled { opacity: .65; cursor: default; }
 .watch-toggle--compact { min-height: 27px; margin-right: 5px; padding: 3px 7px; font-size: 11px; }
+
+/* Named mobile destinations preserve the desktop research navigation. */
+.mobile-navigation { display:none; }
+.mobile-tools-backdrop { position:fixed; inset:0; z-index:200; background:rgba(15,23,42,.36); display:flex; align-items:flex-end; justify-content:center; }
+.mobile-tools { width:min(100%,620px); max-height:88dvh; overflow:auto; background:var(--surface); border-radius:18px 18px 0 0; padding:20px 20px max(24px,env(safe-area-inset-bottom)); box-shadow:var(--shadow-lg); }
+.mobile-tools header { display:flex; align-items:center; justify-content:space-between; margin-bottom:16px; }
+.mobile-tools h2 { font-size:21px; }.mobile-tools h3 { color:var(--text-secondary); font-size:13px; margin:16px 0 8px; }
+.mobile-tools section > div { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+.mobile-tools button { display:flex; align-items:center; gap:10px; font:inherit; font-size:15px; min-height:46px; border:1px solid var(--border-strong); border-radius:8px; background:var(--surface); color:var(--text); padding:10px 12px; cursor:pointer; }
+.mobile-tools button[aria-current=page] { background:var(--primary-dim); border-color:var(--primary); color:var(--primary); }
+.mobile-tools :focus-visible,.mobile-navigation :focus-visible { outline:2px solid var(--primary); outline-offset:2px; }
+@media(max-width:768px){
+  .sidebar { display:none; }
+  .main-content { padding-bottom:calc(96px + env(safe-area-inset-bottom)); }
+  .mobile-navigation { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); position:fixed; left:0; right:0; bottom:0; z-index:100; background:var(--surface); border-top:1px solid var(--border-strong); padding:6px 8px calc(6px + env(safe-area-inset-bottom)); }
+  .mobile-navigation button { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px; min-height:52px; border:0; border-radius:8px; font-family:inherit; font-size:12px; background:transparent; color:var(--text-secondary); cursor:pointer; }
+  .mobile-navigation button[aria-current=page] { color:var(--primary); background:var(--primary-dim); font-weight:650; }
+  .mobile-navigation svg { width:20px;height:20px; }
+}
+@media(prefers-reduced-motion:reduce){ *,*::before,*::after { scroll-behavior:auto!important; animation-duration:.01ms!important; transition-duration:.01ms!important; } }

@@ -3,13 +3,16 @@ from __future__ import annotations
 from datetime import date
 
 import pandas as pd
+import pytest
 
 from core.quant.strategy.zg_exit import (
     ExitAction,
     ZGExitRules,
     bbi_line,
+    is_high_volume_doji,
     is_didi_stop,
     is_s1,
+    prepare_zg_exit_frames,
 )
 from core.quant.engine.portfolio import Position
 from tests.quant.factors.conftest import make_bars
@@ -79,6 +82,233 @@ def test_s1_decline_uses_raw_close_against_raw_pre_close() -> None:
         pd.Series([1_000.0] * 6),
         require_white_break=False,
     )
+
+
+def test_high_volume_doji_accepts_all_exact_boundaries() -> None:
+    bars = make_bars([10.0] * 20, [100.0] * 19 + [150.0])
+    bars.loc[:18, "high"] = 10.5
+    bars.loc[19, ["open", "continuous_open"]] = 10.0
+    bars.loc[19, ["close", "continuous_close"]] = 10.1
+    bars.loc[19, ["high", "continuous_high"]] = 11.0
+
+    assert is_high_volume_doji(bars, 19)
+
+    bars.loc[0, "high"] = 11.1
+    assert not is_high_volume_doji(bars, 19)
+
+
+def test_high_volume_doji_rejects_body_above_one_percent() -> None:
+    bars = make_bars([10.0] * 20, [100.0] * 19 + [150.0])
+    bars.loc[19, ["open", "continuous_open"]] = 10.0
+    bars.loc[19, ["close", "continuous_close"]] = 10.101
+    bars.loc[19, ["high", "continuous_high"]] = 11.0
+
+    assert not is_high_volume_doji(bars, 19)
+
+
+def test_3221_profile_clears_on_volume_bearish_s1() -> None:
+    bars = make_bars([10.0] * 25, [100.0] * 24 + [150.0])
+    last = bars.index[-1]
+    bars.loc[last, ["open", "continuous_open"]] = 10.0
+    bars.loc[last, ["close", "continuous_close"]] = 9.7
+    bars.loc[last, "pre_close"] = 10.0
+    position = Position(
+        shares=1000,
+        cost_amount=8_000,
+        last_buy_date=bars.iloc[20]["trade_date"],
+    )
+    prepared = prepare_zg_exit_frames(bars)
+    prepared["600000.SH"]["__white"] = 8.0
+    rules = ZGExitRules(
+        "zg_3221_v1",
+        bars[["ts_code", "trade_date"]],
+        bars,
+        {
+            "hard_stop_enabled": False,
+            "yellow_break_days": 99,
+            "didi_enabled": False,
+            "escape_max_days": 99,
+        },
+        prepared_frames=prepared,
+    )
+
+    action = rules.should_exit(
+        "600000.SH", bars.iloc[last]["trade_date"], position, bars.iloc[last]
+    )
+
+    assert action == ExitAction("s1_volume_bearish", 1.0)
+
+
+def test_3221_profile_clears_on_high_volume_doji_s1() -> None:
+    bars = make_bars([10.0] * 25, [100.0] * 24 + [150.0])
+    last = bars.index[-1]
+    bars.loc[: last - 1, "high"] = 10.5
+    bars.loc[last, ["open", "continuous_open"]] = 10.0
+    bars.loc[last, ["close", "continuous_close"]] = 10.1
+    bars.loc[last, ["high", "continuous_high"]] = 11.0
+    position = Position(
+        shares=1000,
+        cost_amount=8_000,
+        last_buy_date=bars.iloc[20]["trade_date"],
+    )
+    rules = ZGExitRules(
+        "zg_3221_v1",
+        bars[["ts_code", "trade_date"]],
+        bars,
+        {
+            "hard_stop_enabled": False,
+            "yellow_break_days": 99,
+            "didi_enabled": False,
+            "escape_max_days": 99,
+        },
+    )
+
+    action = rules.should_exit(
+        "600000.SH", bars.iloc[last]["trade_date"], position, bars.iloc[last]
+    )
+
+    assert action == ExitAction("s1_high_volume_doji", 1.0)
+
+
+def test_3221_profile_clears_when_price_crosses_below_white_line() -> None:
+    bars = make_bars([10.0] * 25)
+    last = bars.index[-1]
+    bars.loc[last - 1, ["close", "continuous_close"]] = 10.2
+    bars.loc[last, ["close", "continuous_close"]] = 9.8
+    prepared = prepare_zg_exit_frames(bars)
+    prepared["600000.SH"].loc[last - 1, "__white"] = 10.0
+    prepared["600000.SH"].loc[last, "__white"] = 10.0
+    position = Position(
+        shares=1000,
+        cost_amount=8_000,
+        last_buy_date=bars.iloc[20]["trade_date"],
+    )
+    rules = ZGExitRules(
+        "zg_3221_v1",
+        bars[["ts_code", "trade_date"]],
+        bars,
+        {
+            "hard_stop_enabled": False,
+            "yellow_break_days": 99,
+            "didi_enabled": False,
+            "escape_max_days": 99,
+        },
+        prepared_frames=prepared,
+    )
+
+    action = rules.should_exit(
+        "600000.SH", bars.iloc[last]["trade_date"], position, bars.iloc[last]
+    )
+
+    assert action == ExitAction("white_line_break", 1.0)
+
+
+def test_3221_profile_sells_30_20_20_percent_of_initial_position() -> None:
+    bars = make_bars([10.0] * 25 + [12.0, 13.5, 15.1875])
+    position = Position(
+        shares=1000,
+        cost_amount=10_000,
+        last_buy_date=bars.iloc[24]["trade_date"],
+    )
+    rules = ZGExitRules(
+        "zg_3221_v1", bars[["ts_code", "trade_date"]], bars
+    )
+
+    stage1 = rules.should_exit(
+        "600000.SH", bars.iloc[25]["trade_date"], position, bars.iloc[25]
+    )
+    position.shares = 700
+    position.cost_amount = 7_000
+    stage2 = rules.should_exit(
+        "600000.SH", bars.iloc[26]["trade_date"], position, bars.iloc[26]
+    )
+    position.shares = 500
+    position.cost_amount = 5_000
+    stage3 = rules.should_exit(
+        "600000.SH", bars.iloc[27]["trade_date"], position, bars.iloc[27]
+    )
+
+    assert stage1 == ExitAction("take_profit_3221_stage_1", 0.30)
+    assert stage2 is not None
+    assert stage2.reason == "take_profit_3221_stage_2"
+    assert stage2.fraction == pytest.approx(2 / 7)
+    assert stage3 is not None
+    assert stage3.reason == "take_profit_3221_stage_3"
+    assert stage3.fraction == pytest.approx(0.4)
+
+
+@pytest.mark.parametrize(
+    ("close", "reason", "fraction"),
+    [
+        (13.5, "take_profit_3221_stage_2", 0.50),
+        (15.1875, "take_profit_3221_stage_3", 0.70),
+    ],
+)
+def test_3221_profile_combines_skipped_profit_stages(
+    close: float, reason: str, fraction: float
+) -> None:
+    bars = make_bars([10.0] * 25 + [close])
+    position = Position(
+        shares=1000,
+        cost_amount=10_000,
+        last_buy_date=bars.iloc[24]["trade_date"],
+    )
+    rules = ZGExitRules(
+        "zg_3221_v1", bars[["ts_code", "trade_date"]], bars
+    )
+
+    action = rules.should_exit(
+        "600000.SH", bars.iloc[25]["trade_date"], position, bars.iloc[25]
+    )
+
+    assert action is not None
+    assert action.reason == reason
+    assert action.fraction == pytest.approx(fraction)
+
+
+def test_3221_full_exit_has_priority_over_profit_stage() -> None:
+    bars = make_bars([10.0] * 25 + [12.0], [100.0] * 25 + [150.0])
+    last = bars.index[-1]
+    bars.loc[: last - 1, "high"] = 10.5
+    bars.loc[last, ["open", "continuous_open"]] = 12.0
+    bars.loc[last, ["high", "continuous_high"]] = 12.5
+    position = Position(
+        shares=1000,
+        cost_amount=10_000,
+        last_buy_date=bars.iloc[24]["trade_date"],
+    )
+    rules = ZGExitRules(
+        "zg_3221_v1", bars[["ts_code", "trade_date"]], bars
+    )
+
+    action = rules.should_exit(
+        "600000.SH", bars.iloc[last]["trade_date"], position, bars.iloc[last]
+    )
+
+    assert action == ExitAction("s1_high_volume_doji", 1.0)
+
+
+def test_brick_3221_profile_clears_before_profit_taking_when_brick_turns_green() -> None:
+    bars = make_bars([10.0] * 25 + [12.0])
+    signal_frame = bars[["ts_code", "trade_date"]].copy()
+    signal_frame["zg.brick.v1.is_red"] = True
+    signal_frame["zg.brick.v1.red_to_green"] = False
+    signal_frame.loc[25, "zg.brick.v1.is_red"] = False
+    signal_frame.loc[25, "zg.brick.v1.red_to_green"] = True
+    position = Position(
+        shares=1000,
+        cost_amount=10_000,
+        last_buy_date=bars.iloc[24]["trade_date"],
+    )
+    rules = ZGExitRules(
+        "zg_brick_3221_ultrashort_v1", signal_frame, bars
+    )
+
+    action = rules.should_exit(
+        "600000.SH", bars.iloc[25]["trade_date"], position, bars.iloc[25]
+    )
+
+    assert action == ExitAction("brick_turns_green", 1.0)
 
 
 def test_standard_v2_s1_always_reduces_half() -> None:

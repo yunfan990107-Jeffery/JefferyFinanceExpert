@@ -16,6 +16,12 @@ ComparisonOp = Literal["eq", "ne", "gt", "gte", "lt", "lte"]
 #: v1 支持的信号/成交时点（设计书 §8：close 出信号、next_open 撮合）。
 SIGNAL_AT_VALUES = ("close",)
 FILL_AT_VALUES = ("next_open", "same_close")
+ENTRY_FILL_AT_VALUES = (
+    "next_open",
+    "same_close",
+    "same_close_with_limit_fallback",
+)
+EXIT_FILL_AT_VALUES = ("next_open", "same_close")
 
 #: v1 已知股票池标识（由数据层 Q1 构建，策略只引用）。
 KNOWN_UNIVERSES = ("current_mainboard_non_st",)
@@ -29,6 +35,8 @@ KNOWN_EXIT_PROFILES = (
     "zg_brick_v1",
     "zg_standard_v2",
     "zg_brick_ultrashort_v2",
+    "zg_3221_v1",
+    "zg_brick_3221_ultrashort_v1",
 )
 
 
@@ -116,6 +124,16 @@ class ExecutionSpec(BaseModel):
 
     signal_at: str = "close"
     fill_at: str = "next_open"
+    entry_fill_at: str | None = None
+    exit_fill_at: str | None = None
+
+    @property
+    def effective_entry_fill_at(self) -> str:
+        return self.entry_fill_at or self.fill_at
+
+    @property
+    def effective_exit_fill_at(self) -> str:
+        return self.exit_fill_at or self.fill_at
 
     @field_validator("signal_at")
     @classmethod
@@ -132,6 +150,26 @@ class ExecutionSpec(BaseModel):
         if value not in FILL_AT_VALUES:
             raise ValueError(
                 f"fill_at must be one of {FILL_AT_VALUES}, got {value!r}"
+            )
+        return value
+
+    @field_validator("entry_fill_at")
+    @classmethod
+    def _check_entry_fill_at(cls, value: str | None) -> str | None:
+        if value is not None and value not in ENTRY_FILL_AT_VALUES:
+            raise ValueError(
+                "entry_fill_at must be one of "
+                f"{ENTRY_FILL_AT_VALUES}, got {value!r}"
+            )
+        return value
+
+    @field_validator("exit_fill_at")
+    @classmethod
+    def _check_exit_fill_at(cls, value: str | None) -> str | None:
+        if value is not None and value not in EXIT_FILL_AT_VALUES:
+            raise ValueError(
+                "exit_fill_at must be one of "
+                f"{EXIT_FILL_AT_VALUES}, got {value!r}"
             )
         return value
 

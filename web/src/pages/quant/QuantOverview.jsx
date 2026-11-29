@@ -1,30 +1,19 @@
-import React, { useEffect, useState } from 'react';
+import React from 'react';
 import QuantPageHeader from '../../components/quant/QuantPageHeader';
 import QuantMetric from '../../components/quant/QuantMetric';
-import { getQuantDataStatus } from './quantApi';
-import { QUANT_STRATEGIES } from './quantData';
+import { usePlatform } from '../../components/quant/PlatformShared';
 import './quant.css';
 
 const CAPABILITIES = [
   { id: 'quant-backtest', index: '01', title: '策略回测研究', text: '配置策略、样本区间与成交成本，验证收益、回撤和交易执行。', action: '进入回测' },
-  { id: 'quant-screen', index: '02', title: '策略选股', text: '用已经验证的规则扫描当前主板股票，保留信号构成和数据版本。', action: '进入选股' },
-  { id: 'quant-stock', index: '03', title: '单股策略对比', text: '比较同一股票在多种策略下的样本外表现、风险与参数稳定性。', action: '开始对比' },
+  { id: 'quant-screen', index: '02', title: '策略选股', text: '用固定版本扫描主板股票，展示信号、市场门槛和原始排名。', action: '进入选股' },
+  { id: 'quant-stock', index: '03', title: '单股策略对比', text: '比较同一股票在多个策略下的历史路径，不冒称样本外证据。', action: '开始对比' },
 ];
 
 export default function QuantOverview({ onNavigate }) {
-  const [dataStatus, setDataStatus] = useState(null);
-  const [statusError, setStatusError] = useState('');
-
-  useEffect(() => {
-    let active = true;
-    getQuantDataStatus()
-      .then(data => active && setDataStatus(data))
-      .catch(error => active && setStatusError(error.message));
-    return () => { active = false; };
-  }, []);
-
+  const {data:dataStatus,error:statusError,definitions}=usePlatform();
   const dataVersion = dataStatus?.data_version;
-  const readiness = statusError ? '连接异常' : dataVersion ? '数据可用' : '读取中';
+  const readiness = statusError ? '连接异常' : dataStatus?.stale ? '历史数据' : dataVersion ? '数据可用' : '读取中';
 
   return (
     <div className="quant-page">
@@ -50,18 +39,19 @@ export default function QuantOverview({ onNavigate }) {
           <div className="quant-section-heading"><div><span>系统状态</span><h3>研究环境</h3></div><span className="quant-live-dot">LOCAL</span></div>
           <dl className="quant-status-list">
             <div><dt>数据版本</dt><dd>{dataVersion || '等待数据仓库'}</dd></div>
-            <div><dt>核心策略</dt><dd>{QUANT_STRATEGIES.length} 个</dd></div>
+            <div><dt>核心策略</dt><dd>{definitions.length} 个</dd></div>
             <div><dt>成交模型</dt><dd>T+1 · 次日开盘</dd></div>
-            <div><dt>股票范围</dt><dd>当前主板非 ST</dd></div>
+            <div><dt>股票范围</dt><dd>主板 · 历史 ST 近似</dd></div>
           </dl>
           {statusError && <p className="quant-inline-error">数据状态接口暂不可用：{statusError}</p>}
+          {dataStatus?.stale && <p className="platform-note">{dataStatus.message}</p>}
         </div>
       </section>
 
       <section className="quant-metric-grid quant-overview-metrics">
         <QuantMetric label="数据口径" value="日频" detail="原始价成交 · 连续价研究" />
         <QuantMetric label="信号执行" value="T + 1" detail="收盘信号，下一交易日执行" tone="primary" />
-        <QuantMetric label="策略版本" value="4" detail="B1 / 砖型图 / 双上五 / 组合" />
+        <QuantMetric label="策略版本" value={String(definitions.length)} detail="冻结版本 / 模板 / 独立实验" />
         <QuantMetric label="风险约束" value="已启用" detail="停牌、涨跌停、费用、滑点" tone="positive" />
       </section>
 
@@ -82,12 +72,12 @@ export default function QuantOverview({ onNavigate }) {
           <small>策略名称、参数和版本在三个研究页面保持一致</small>
         </div>
         <div className="quant-strategy-list">
-          {QUANT_STRATEGIES.map((strategy, index) => (
+          {definitions.map((strategy, index) => (
             <div key={strategy.id}>
               <span className="quant-strategy-mark">{String(index + 1).padStart(2, '0')}</span>
               <div><strong>{strategy.name}</strong><small>{strategy.description}</small></div>
               <code>{strategy.id}</code>
-              <span className="quant-version">v1</span>
+              <span className="quant-version">{strategy.version}</span>
             </div>
           ))}
         </div>

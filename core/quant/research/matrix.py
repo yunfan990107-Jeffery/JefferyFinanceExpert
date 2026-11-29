@@ -1,4 +1,4 @@
-"""B1、砖型图、双上五十年策略矩阵及研究产物生成器。"""
+"""B1、B2、砖型图、双上五十年策略矩阵及研究产物生成器。"""
 from __future__ import annotations
 
 import argparse
@@ -49,20 +49,25 @@ END_DATE = date(2026, 8, 27)
 EVENT_INITIAL_CAPITAL = 1_000_000_000_000.0
 EVENT_ENTRY_NOTIONAL = 100_000.0
 DEFAULT_OUTPUT = Path(
-    "research/backtests/2026-08-29-ten-year-strategy-matrix"
+    "research/backtests/2026-08-30-3221-b2-event-study"
+)
+BASELINE_COMPARISON = Path(
+    "research/backtests/2026-08-30-full-signal-event-study/comparison.csv"
 )
 
 _FACTORS = {
     "b1": "zg.b1.v2",
+    "b2": "zg.b2.v1",
     "brick": "zg.brick.v1",
     "double5": "price_volume.double_up_five.v1",
 }
 _ENTRY_FIELDS = {
     "b1": "zg.b1.v2.entry_hit",
+    "b2": "zg.b2.v1.entry_hit",
     "brick": "zg.brick.v1.strong_entry_signal",
     "double5": "price_volume.double_up_five.v1.hit",
 }
-_LABELS = {"b1": "B1", "brick": "砖型图", "double5": "双上五"}
+_LABELS = {"b1": "B1", "b2": "B2", "brick": "砖型图", "double5": "双上五"}
 ENGINE_BAR_COLUMNS = [
     "ts_code",
     "trade_date",
@@ -103,7 +108,11 @@ def research_mode(name: str) -> ResearchMode:
 
 
 def _strategy(keys: tuple[str, ...], exit_profile: str) -> StrategySpec:
-    suffix = "ultrashort" if exit_profile == "zg_brick_ultrashort_v2" else "standard"
+    suffix = (
+        "ultrashort"
+        if exit_profile == "zg_brick_3221_ultrashort_v1"
+        else "standard"
+    )
     strategy_id = f"{'_'.join(keys)}__{suffix}"
     leaves = [
         {"field": _ENTRY_FIELDS[key], "op": "eq", "value": True}
@@ -113,7 +122,7 @@ def _strategy(keys: tuple[str, ...], exit_profile: str) -> StrategySpec:
     return parse_strategy(
         {
             "strategy_id": strategy_id,
-            "version": "2.0.0",
+            "version": "3.0.0",
             "universe": "current_mainboard_non_st",
             "factors": [{"name": _FACTORS[key]} for key in keys],
             "entry": entry,
@@ -124,7 +133,18 @@ def _strategy(keys: tuple[str, ...], exit_profile: str) -> StrategySpec:
                 "target_weight": 0.1,
                 "initial_capital": 1_000_000,
             },
-            "execution": {"signal_at": "close", "fill_at": "next_open"},
+            "execution": {
+                "signal_at": "close",
+                "fill_at": "next_open",
+                **(
+                    {
+                        "entry_fill_at": "same_close_with_limit_fallback",
+                        "exit_fill_at": "next_open",
+                    }
+                    if "b2" in keys
+                    else {}
+                ),
+            },
         }
     )
 
@@ -141,10 +161,65 @@ def strategy_matrix() -> list[StrategySpec]:
     ]
     result: list[StrategySpec] = []
     for keys in combinations:
-        result.append(_strategy(keys, "zg_standard_v2"))
+        result.append(_strategy(keys, "zg_3221_v1"))
         if "brick" in keys:
-            result.append(_strategy(keys, "zg_brick_ultrashort_v2"))
+            result.append(_strategy(keys, "zg_brick_3221_ultrashort_v1"))
+    for keys in (
+        ("b2",),
+        ("b2", "brick"),
+        ("b2", "double5"),
+        ("b2", "brick", "double5"),
+    ):
+        result.append(_strategy(keys, "zg_3221_v1"))
     return result
+
+
+def _shared_factor_spec() -> StrategySpec:
+    """构造只用于一次性计算四类因子的联合规格。"""
+    return _strategy(("b1", "b2", "brick", "double5"), "zg_3221_v1")
+
+
+def build_exit_improvement_rows(
+    baseline: list[dict[str, Any]],
+    current: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """按策略 ID 对齐原 11 组，比较新卖出体系相对旧体系的变化。"""
+    baseline_by_id = {row["strategy_id"]: row for row in baseline}
+    metric_names = (
+        "event_win_rate",
+        "average_event_return",
+        "event_profit_factor",
+        "closed_event_count",
+    )
+    rows: list[dict[str, Any]] = []
+    for current_row in current:
+        strategy_id = str(current_row["strategy_id"])
+        if strategy_id.startswith("b2") or "_b2" in strategy_id:
+            continue
+        baseline_row = baseline_by_id.get(strategy_id)
+        if baseline_row is None:
+            continue
+        row: dict[str, Any] = {"strategy_id": strategy_id}
+        for metric in metric_names:
+            old_value = _optional_number(baseline_row.get(metric))
+            new_value = _optional_number(current_row.get(metric))
+            row[f"baseline_{metric}"] = old_value
+            row[f"current_{metric}"] = new_value
+            row[f"{metric}_delta"] = (
+                new_value - old_value
+                if old_value is not None and new_value is not None
+                else None
+            )
+        rows.append(row)
+    return rows
+
+
+def _optional_number(value: Any) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
 
 
 def write_strategy_snapshots(root: Path) -> list[Path]:
@@ -401,14 +476,16 @@ def _analysis_markdown(
         )
     if any(factor.name == _FACTORS["b1"] for factor in spec.factors):
         lines.append("B1 偏向超卖后转强且伴随近期倍量，收益对反转延续和倍量阈值较敏感。")
+    if any(factor.name == _FACTORS["b2"] for factor in spec.factors):
+        lines.append("B2 是 B1 后的加速确认信号；普通信号按当日收盘买入，涨停信号仅尝试次日开盘，存在同收盘成交的乐观偏差。")
     if any(factor.name == _FACTORS["brick"] for factor in spec.factors):
         lines.append("砖型图捕捉绿转红的短周期动量，容易受横盘反复变色与交易成本影响。")
     if any(factor.name == _FACTORS["double5"] for factor in spec.factors):
         lines.append("双上五强调价格与量能同步转强，可能在趋势段有效，也可能在单日放量后遭遇回落。")
-    if spec.exit_profile == "zg_brick_ultrashort_v2":
-        lines.append("超短卖出将绿砖视为无条件退出，缩短风险暴露，但会更频繁地实现小盈亏并提高成本敏感度。")
+    if spec.exit_profile == "zg_brick_3221_ultrashort_v1":
+        lines.append("砖型超短卖出优先将次日收绿或首次红转绿视为无条件退出；持红期间仍执行 3221 分批止盈。")
     else:
-        lines.append("标准卖出同时包含硬止损、S1/S2 与放飞后的 BBI 管理，部分卖出会把一笔持仓拆成多个闭合交易片段。")
+        lines.append("标准卖出采用硬止损、S1 全清、白线破位全清与 3221 分批止盈，部分卖出会把一笔持仓拆成多个成交片段。")
     if float(metrics.get("profit_factor") or 0.0) < 1.0:
         lines.append("盈亏因子低于 1，说明历史盈利总额不足以覆盖历史亏损总额，该版本未通过实盘候选质量门槛。")
     lines.extend(["", "## 退出原因", ""])
@@ -429,7 +506,16 @@ def _analysis_markdown(
             "",
             "## 解释边界",
             "",
-            "本结果按上市日、退市日动态还原沪深主板股票池；历史 ST 仍为名称区间近似。信号在收盘后确认，并在下一交易日以真实开盘价尝试成交，仍无法还原盘口与排队。结果用于验证和比较规则，不构成投资建议。",
+            (
+                "本结果按上市日、退市日动态还原沪深主板股票池；历史 ST 仍为名称区间近似。"
+                + (
+                    "B2 普通信号按当日真实收盘价成交，存在收盘确认后的乐观成交偏差；涨停信号仅尝试次日开盘。"
+                    if spec.execution.effective_entry_fill_at
+                    == "same_close_with_limit_fallback"
+                    else "信号在收盘后确认，并在下一交易日以真实开盘价尝试成交。"
+                )
+                + "日线仍无法还原盘口与排队。结果用于验证和比较规则，不构成投资建议。"
+            ),
             "",
         ]
     )
@@ -464,14 +550,14 @@ def run_matrix(
 
     repository = QuantRepository(settings.db_path)
     repository.initialize()
-    master_spec = next(spec for spec in specs if len(spec.factors) == 3)
+    master_spec = _shared_factor_spec()
     warmup_start = _factor_warmup_start(repository, master_spec, start)
     print(f"[matrix] loading bars {warmup_start}..{end}", flush=True)
     factor_bars = repository.load_standard_bars(warmup_start, end)
     bars = factor_bars.loc[
         factor_bars["trade_date"] >= start, ENGINE_BAR_COLUMNS
     ].copy()
-    print(f"[matrix] computing three shared factor families", flush=True)
+    print("[matrix] computing four shared factor families", flush=True)
     signal_frame = build_signal_frame(
         master_spec,
         factor_bars,
@@ -482,6 +568,8 @@ def run_matrix(
         "trade_date",
         "zg.b1.v2.entry_hit",
         "zg.b1.v2.score_0_100",
+        "zg.b2.v1.entry_hit",
+        "zg.b2.v1.score_0_100",
         "zg.brick.v1.strong_entry_signal",
         "zg.brick.v1.is_red",
         "zg.brick.v1.red_to_green",
@@ -510,7 +598,7 @@ def run_matrix(
     comparisons: list[dict[str, Any]] = []
 
     for index, spec in enumerate(specs, 1):
-        print(f"[matrix] run {index}/11 {spec.strategy_id}", flush=True)
+        print(f"[matrix] run {index}/{len(specs)} {spec.strategy_id}", flush=True)
         _reset_order_counter()
         score_columns = [
             f"{factor.name}.score_0_100" for factor in spec.factors
@@ -578,6 +666,8 @@ def run_matrix(
             sample_start=start.isoformat(),
             sample_end=end.isoformat(),
             fill_at=spec.execution.fill_at,
+            entry_fill_at=spec.execution.effective_entry_fill_at,
+            exit_fill_at=spec.execution.effective_exit_fill_at,
         )
         report["research_mode"] = {
             "name": mode_config.name,
@@ -636,8 +726,18 @@ def run_matrix(
         )
 
     _write_csv(output / "comparison.csv", comparisons)
+    improvement_rows: list[dict[str, Any]] = []
+    if start == START_DATE and end == END_DATE and BASELINE_COMPARISON.exists():
+        baseline = pd.read_csv(BASELINE_COMPARISON).to_dict(orient="records")
+        improvement_rows = build_exit_improvement_rows(baseline, comparisons)
+        _write_csv(
+            output / "exit_improvement.csv",
+            improvement_rows,
+        )
     _write_catalog(output, specs)
     _write_readme(output, comparisons, start, end, mode)
+    if improvement_rows:
+        _append_exit_improvement_summary(output / "README.md", improvement_rows)
     repository.close()
     return comparisons
 
@@ -649,22 +749,23 @@ def _write_catalog(output: Path, specs: list[StrategySpec]) -> None:
         "## 买入规则",
         "",
         "- B1 v2：原严格四项全部满足，且信号日为实体不超过 3% 的缩量小阳线，此前 10 个交易日没有 S1 放量大阴线。",
+        "- B2 v1：双线多头、J＜55、涨幅≥4%、成交量≥前 5 日均量 1.5 倍、上影线占振幅＜50%，且此前 1～3 个交易日出现严格 B1 v2。",
         "- 砖型图：绿转红、收盘在黄线上、砖型强度大于 0.67，三项全部满足。",
         "- 双上五：近 5 日发生过向上突破 MA5、当前收盘在 MA5 上、当前成交量大于 5 日均量，三项全部满足。",
         "- 组合策略：各主项必须在同一个交易日同时成立。",
-        "- 成交：信号日收盘确认，下一交易日以真实开盘价尝试成交；涨停锁死不假设成交。",
+        "- 成交：原 11 组保持信号日收盘确认、下一交易日真实开盘；B2 组按信号日收盘买入，若信号日涨停则仅尝试下一交易日开盘，失败即放弃。",
         "",
-        "## 标准卖出 v2",
+        "## 3221 标准卖出 v1",
         "",
-        "- 任意条件清仓：信号 K 线止损、黄线破位、盈利回落成本线、滴滴止损、第 4 日最大涨幅仍小于 3%、S2、放飞后连续两日跌破 BBI。",
-        "- S1：大阴线且成交量大于前 5 日均量 1.5 倍，强制卖出 50%。",
-        "- 放飞：最大浮盈达到 5% 后，连续两根涨幅不低于 3% 的阳线触发卖出 50%，剩余仓位进入 BBI 管理。",
+        "- 任意条件清仓：信号 K 线止损、黄线破位、盈利回落成本线、滴滴止损、第 4 日最大涨幅仍小于 3%、S1、从白线上方跌破白线。",
+        "- S1：跌幅≥3%的放量大阴线，或位于近 20 日高位且成交量≥前 5 日均量 1.5 倍的十字星。",
+        "- 3221：浮盈达到 20% 卖出初始仓位 30%，达到 35% 累计卖出 50%，达到 51.875% 累计卖出 70%，保留约 30%。",
         "",
-        "## 砖型图超短卖出 v2",
+        "## 砖型图 3221 超短卖出 v1",
         "",
-        "- 硬止损规则继续有效。信号次日收绿，或次日仍红但之后首次红转绿，全部卖出。",
+        "- 全面清仓条件优先；信号次日收绿或之后首次红转绿，全部卖出；持红阶段可执行 3221。",
         "",
-        "## 11 组实验",
+        "## 15 组实验",
         "",
     ]
     for spec in specs:
@@ -742,13 +843,17 @@ def _write_event_readme(
     start: date,
     end: date,
 ) -> None:
+    original_rows = [
+        row for row in comparisons if "zg.b2.v1" not in str(row.get("buy_factors", ""))
+    ]
+    b2_rows = [row for row in comparisons if row not in original_rows]
     ranked = sorted(
-        comparisons,
+        original_rows,
         key=lambda row: _rank_number(row.get("event_win_rate_lower_bound")),
         reverse=True,
     )
     lines = [
-        "# B1 v2、砖型图、双上五全量信号事件研究",
+        "# B1 v2、B2、砖型图、双上五全量信号事件研究",
         "",
         f"样本期：{start.isoformat()} 至 {end.isoformat()}。共 {len(comparisons)} 组。",
         "",
@@ -756,7 +861,7 @@ def _write_event_readme(
         "",
         "研究账户的 1 万亿元虚拟现金仅用于消除事件间资金竞争，因此组合总收益、年化与资金利用率不用于策略排序。胜率只统计已完全退出且净收益大于 0 的完整持仓周期。",
         "",
-        "## 按 95% Wilson 胜率下限排序",
+        "## 原 11 组：按 95% Wilson 胜率下限排序",
         "",
     ]
     for index, row in enumerate(ranked, 1):
@@ -769,6 +874,33 @@ def _write_event_readme(
             f"中位收益 {_percentage_points(row.get('median_event_return'))}，"
             f"盈亏因子 {row.get('event_profit_factor') if row.get('event_profit_factor') is not None else '无'}。"
         )
+    if b2_rows:
+        lines.extend(
+            [
+                "",
+                "## B2 扩展 4 组（单独观察）",
+                "",
+                "B2 普通信号按当日收盘成交，信号在日线收盘后才能完整确认，因此该成交模型偏乐观；结果只能用于探索，不与原 11 组做严格公平排名。涨停信号则仅在下一交易日开盘尝试成交。",
+                "",
+            ]
+        )
+        for index, row in enumerate(
+            sorted(
+                b2_rows,
+                key=lambda item: _rank_number(item.get("event_win_rate_lower_bound")),
+                reverse=True,
+            ),
+            1,
+        ):
+            lines.append(
+                f"{index}. {row['strategy_id']}：信号 {int(row['signal_count'])}，"
+                f"买入事件 {int(row['buy_event_count'])}，闭合事件 {int(row['closed_event_count'])}，"
+                f"胜率 {_percent(row.get('event_win_rate'))}，"
+                f"95% 下限 {_percent(row.get('event_win_rate_lower_bound'))}，"
+                f"平均收益 {_percentage_points(row.get('average_event_return'))}，"
+                f"中位收益 {_percentage_points(row.get('median_event_return'))}，"
+                f"盈亏因子 {row.get('event_profit_factor') if row.get('event_profit_factor') is not None else '无'}。"
+            )
     lines.extend(
         [
             "",
@@ -777,6 +909,43 @@ def _write_event_readme(
         ]
     )
     (output / "README.md").write_text("\n".join(lines), encoding="utf-8")
+
+
+def _append_exit_improvement_summary(
+    path: Path,
+    rows: list[dict[str, Any]],
+) -> None:
+    win_rate_deltas = [
+        value
+        for row in rows
+        if (value := _optional_number(row["event_win_rate_delta"])) is not None
+    ]
+    profit_factor_rows = [
+        row
+        for row in rows
+        if _optional_number(row["event_profit_factor_delta"]) is not None
+    ]
+    improved_win_rate = sum(value > 0 for value in win_rate_deltas)
+    improved_profit_factor = sum(
+        float(row["event_profit_factor_delta"]) > 0 for row in profit_factor_rows
+    )
+    text = path.read_text(encoding="utf-8")
+    text += "\n## 新卖出体系相对旧基线\n\n"
+    text += (
+        f"有可比较闭合事件的组合中，{improved_win_rate}/{len(win_rate_deltas)} 组事件胜率提高，"
+        f"{improved_profit_factor}/{len(profit_factor_rows)} 组事件盈亏因子提高。"
+    )
+    if profit_factor_rows:
+        best = max(
+            profit_factor_rows,
+            key=lambda row: float(row["event_profit_factor_delta"]),
+        )
+        text += (
+            f"盈亏因子改善最多的是 {best['strategy_id']}（变化 "
+            f"{float(best['event_profit_factor_delta']):.4f}）。"
+        )
+    text += "\n\n逐组数据见 exit_improvement.csv；空值表示本期没有足够的闭合事件可比较。\n"
+    path.write_text(text, encoding="utf-8")
 
 
 def main(argv: list[str] | None = None) -> int:

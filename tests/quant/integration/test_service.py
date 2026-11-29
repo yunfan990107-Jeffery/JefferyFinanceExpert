@@ -223,3 +223,32 @@ def test_execute_rejects_same_close_research_strategy(
     assert status["status"] == "failed"
     assert "same_close" in status["error"]
     assert "前视" in status["error"]
+
+
+def test_execute_rejects_same_close_entry_override(
+    settings: QuantSettings, fake_repo: FakeRepository, tmp_path
+) -> None:
+    strategy_file = tmp_path / "same-close-entry.json"
+    strategy_file.write_text(
+        '{"strategy_id": "mixed", "version": "1.0.0", '
+        '"universe": "current_mainboard_non_st", '
+        '"factors": [{"name": "price.ma", "version": "1.0.0"}], '
+        '"entry": {"field": "price.ma.ma", "op": "gt", "value": 0}, '
+        '"execution": {"fill_at": "next_open", '
+        '"entry_fill_at": "same_close_with_limit_fallback", '
+        '"exit_fill_at": "next_open"}}',
+        encoding="utf-8",
+    )
+    service = _service(settings, fake_repo)
+
+    run_id = service.submit_backtest(
+        strategy_file, date(2026, 1, 5), date(2026, 1, 7)
+    )
+    service.execute_backtest(
+        run_id, strategy_file, date(2026, 1, 5), date(2026, 1, 7)
+    )
+
+    status = service.run_status(run_id)
+    assert status["status"] == "failed"
+    assert "same_close" in status["error"]
+    assert "前视" in status["error"]

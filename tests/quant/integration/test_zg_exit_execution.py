@@ -24,13 +24,21 @@ class _NoExitRules:
 
 
 class _Market:
-    def __init__(self, trade_date: date):
+    def __init__(
+        self,
+        trade_date: date,
+        *,
+        close: float = 10.0,
+        up_limit: float = 11.0,
+    ):
         self._bar = pd.Series(
             {
                 "ts_code": "600000.SH",
                 "trade_date": trade_date,
-                "close": 10.0,
-                "continuous_close": 10.0,
+                "open": close,
+                "close": close,
+                "continuous_close": close,
+                "up_limit": up_limit,
                 "is_entry_eligible": True,
             }
         )
@@ -106,6 +114,25 @@ def _event_spec() -> StrategySpec:
                 "initial_capital": 100_000,
             },
             "execution": {"signal_at": "close", "fill_at": "next_open"},
+        }
+    )
+
+
+def _mixed_execution_spec() -> StrategySpec:
+    return StrategySpec.model_validate(
+        {
+            "strategy_id": "b2-research",
+            "version": "1.0.0",
+            "universe": "current_mainboard_non_st",
+            "factors": [{"name": "price.ma", "version": "1.0.0"}],
+            "entry": {"field": "price.ma.ma", "op": "gt", "value": 100},
+            "exit_profile": "zg_swing_v1",
+            "execution": {
+                "signal_at": "close",
+                "fill_at": "next_open",
+                "entry_fill_at": "same_close_with_limit_fallback",
+                "exit_fill_at": "next_open",
+            },
         }
     )
 
@@ -200,6 +227,84 @@ def test_same_close_strategy_marks_entry_and_exit_orders_for_close() -> None:
 
     assert len(orders) == 1
     assert orders[0].price_field == "continuous_close"
+
+
+def test_same_close_research_can_use_raw_close_with_next_open_exits() -> None:
+    trade_date = date(2024, 1, 3)
+    signal_frame = pd.DataFrame(
+        {"ts_code": ["600000.SH"], "trade_date": [trade_date], "price.ma.ma": [200.0]}
+    )
+    executor = _SignalExecutor(
+        _spec("same_close"),
+        signal_frame,
+        _NoExitRules(),
+        CostModel(),
+        same_close_price_field="close",
+    )
+
+    orders = executor(trade_date, Portfolio(100_000), _Market(trade_date))
+
+    assert len(orders) == 1
+    assert orders[0].price_field == "close"
+
+
+def test_mixed_execution_uses_close_for_entry_and_open_for_exit() -> None:
+    trade_date = date(2024, 1, 3)
+    signal_frame = pd.DataFrame(
+        {
+            "ts_code": ["600000.SH"],
+            "trade_date": [trade_date],
+            "price.ma.ma": [200.0],
+        }
+    )
+    entry_executor = _SignalExecutor(
+        _mixed_execution_spec(), signal_frame, _NoExitRules(), CostModel()
+    )
+    entry_orders = entry_executor(
+        trade_date, Portfolio(100_000), _Market(trade_date)
+    )
+
+    assert len(entry_orders) == 1
+    assert entry_orders[0].side == OrderSide.BUY
+    assert entry_orders[0].price_field == "close"
+
+    exit_frame = signal_frame.assign(**{"price.ma.ma": 0.0})
+    exit_executor = _SignalExecutor(
+        _mixed_execution_spec(), exit_frame, _Rules(), CostModel()
+    )
+    portfolio = Portfolio(100_000)
+    portfolio.positions["600000.SH"] = Position(
+        shares=900, cost_amount=9_000, last_buy_date=date(2024, 1, 2)
+    )
+    exit_orders = exit_executor(trade_date, portfolio, _Market(trade_date))
+
+    assert len(exit_orders) == 1
+    assert exit_orders[0].side == OrderSide.SELL
+    assert exit_orders[0].price_field == "open"
+
+
+def test_mixed_execution_retargets_limit_close_entry_to_nonpersistent_open() -> None:
+    trade_date = date(2024, 1, 3)
+    signal_frame = pd.DataFrame(
+        {
+            "ts_code": ["600000.SH"],
+            "trade_date": [trade_date],
+            "price.ma.ma": [200.0],
+        }
+    )
+    executor = _SignalExecutor(
+        _mixed_execution_spec(), signal_frame, _NoExitRules(), CostModel()
+    )
+
+    orders = executor(
+        trade_date,
+        Portfolio(100_000),
+        _Market(trade_date, close=11.0, up_limit=11.0),
+    )
+
+    assert len(orders) == 1
+    assert orders[0].price_field == "open"
+    assert orders[0].persistent is False
 
 
 def test_event_mode_ignores_cross_stock_position_limit_and_uses_fixed_notional() -> None:

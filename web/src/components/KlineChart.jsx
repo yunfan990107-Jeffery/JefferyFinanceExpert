@@ -1,9 +1,10 @@
 import React, { useEffect, useRef } from 'react';
-import { createChart, LineStyle } from 'lightweight-charts';
+import { createChart } from 'lightweight-charts';
 import { calcMACD, calcKDJ } from '../indicators';
 
 const MA_COLORS = { 5: '#9CA3AF', 10: '#F59E0B', 20: '#3B82F6', 60: '#8B5CF6' };
 const MA_PERIODS = [5, 10, 20, 60];
+const KDJ_COLORS = { k: '#3B82F6', d: '#F59E0B', j: '#8B5CF6' };
 
 export default function KlineChart({
   data,
@@ -19,7 +20,8 @@ export default function KlineChart({
 
   useEffect(() => {
     if (!containerRef.current || !data?.length) return;
-    containerRef.current.innerHTML = '';
+    const container = containerRef.current;
+    container.innerHTML = '';
 
     const h = height;
     const cd = data.map(d => ({ time: d.date, open: d.open, high: d.high, low: d.low, close: d.close }));
@@ -87,9 +89,9 @@ export default function KlineChart({
         yellowVals.push({ time: data[i].date, value: sumMA / 4 });
       }
       const white = mainChart.addLineSeries({ color: '#CBD5E1', lineWidth: 2, lastValueVisible: false, priceLineVisible: false });
-      white.setData(whiteVals);
+      white.setData(zgSeries?.white_line || whiteVals);
       const yellow = mainChart.addLineSeries({ color: '#F59E0B', lineWidth: 2, lastValueVisible: false, priceLineVisible: false });
-      yellow.setData(yellowVals);
+      yellow.setData(zgSeries?.yellow_line || yellowVals);
     }
 
     // Volume sub-chart
@@ -106,16 +108,17 @@ export default function KlineChart({
     });
     volChart.timeScale().applyOptions({ fixLeftEdge: true, fixRightEdge: true });
     volChart.addHistogramSeries({ priceFormat: { type: 'volume' }, priceScaleId: '', priceLineVisible: false }).setData(vd);
-    mainChart.timeScale().subscribeVisibleTimeRangeChange(range => {
+    const syncVolume = range => {
       if (range) volChart.timeScale().setVisibleRange(range);
-    });
+    };
+    mainChart.timeScale().subscribeVisibleTimeRangeChange(syncVolume);
 
     // MACD/KDJ sub-chart
     const subDiv = document.createElement('div');
     subDiv.style.cssText = `width:100%;height:${Math.round(h * 0.18)}px`;
     containerRef.current.appendChild(subDiv);
     const subChart = createChart(subDiv, {
-      layout: { background: { color: '#FFFFFF' }, textColor: '#8892A8', attributionLogo: false },
+      layout: { background: { color: 'transparent' }, textColor: '#8892A8', attributionLogo: false },
       grid: { vertLines: { visible: false }, horzLines: { color: 'rgba(99,130,255,0.03)' } },
       crosshair: { mode: 1, vertLine: { color: 'rgba(99,130,255,0.2)', style: 2 }, horzLine: { visible: false } },
       rightPriceScale: { borderColor: 'rgba(99,130,255,0.15)' },
@@ -123,9 +126,10 @@ export default function KlineChart({
       handleScroll: false, handleScale: false,
     });
     subChart.timeScale().applyOptions({ fixLeftEdge: true, fixRightEdge: true });
-    mainChart.timeScale().subscribeVisibleTimeRangeChange(range => {
+    const syncSub = range => {
       if (range) subChart.timeScale().setVisibleRange(range);
-    });
+    };
+    mainChart.timeScale().subscribeVisibleTimeRangeChange(syncSub);
 
     const notifyVisibleRangeChange = range => {
       if (range) onVisibleRangeChange?.(range);
@@ -141,8 +145,10 @@ export default function KlineChart({
       subChart.addHistogramSeries({ priceScaleId: '', priceLineVisible: false }).setData(
         subData.macd.map((v, i) => v != null ? { time: data[i].date, value: v, color: v >= 0 ? 'rgba(239,68,68,0.6)' : 'rgba(16,185,129,0.6)' } : null).filter(Boolean));
     } else if (subIndicator === 'kdj' && subData) {
-      const sj = subChart.addLineSeries({ color: '#8B5CF6', lineWidth: 2, priceLineVisible: false });
-      sj.setData(subData.j.map((v, i) => v != null ? { time: data[i].date, value: v } : null).filter(Boolean));
+      Object.entries(KDJ_COLORS).forEach(([key, color]) => {
+        const series = subChart.addLineSeries({ title: key.toUpperCase(), color, lineWidth: 2, priceLineVisible: false });
+        series.setData(subData[key].map((v, i) => v != null ? { time: data[i].date, value: v } : null).filter(Boolean));
+      });
       // 超买超卖参考线
       const ref100 = subChart.addLineSeries({ color: 'rgba(239,68,68,0.25)', lineWidth: 1, lineStyle: 2, priceLineVisible: false });
       ref100.setData(data.map(d => ({ time: d.date, value: 100 })));
@@ -153,16 +159,33 @@ export default function KlineChart({
     mainChart.timeScale().fitContent();
     notifyVisibleRangeChange(mainChart.timeScale().getVisibleRange());
 
+    const resize = width => {
+      if (width > 0) [mainChart, volChart, subChart].forEach(chart => chart.applyOptions({ width }));
+    };
+    const observer = typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(entries => resize(entries[0]?.contentRect.width)) : null;
+    const onResize = () => resize(container.clientWidth);
+    observer?.observe(container);
+    if (!observer) window.addEventListener('resize', onResize);
+
     return () => {
+      observer?.disconnect();
+      if (!observer) window.removeEventListener('resize', onResize);
+      mainChart.timeScale().unsubscribeVisibleTimeRangeChange(syncVolume);
+      mainChart.timeScale().unsubscribeVisibleTimeRangeChange(syncSub);
       mainChart.timeScale().unsubscribeVisibleTimeRangeChange(notifyVisibleRangeChange);
-      containerRef.current && (containerRef.current.innerHTML = '');
+      [mainChart, volChart, subChart].forEach(chart => chart.remove());
+      container.innerHTML = '';
     };
   }, [data, height, subIndicator, maMode, maPeriods, zgSeries, showZgLines, onVisibleRangeChange]);
 
   return (
     <div>
       <div ref={containerRef} />
-      <div style={{ display: 'flex', gap: 16, marginTop: 6, fontSize: 11, fontFamily: 'var(--font-mono)' }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16, marginTop: 6, fontSize: 11, fontFamily: 'var(--font-mono)' }}>
+        {subIndicator === 'kdj' && Object.entries(KDJ_COLORS).map(([key, color]) => (
+          <span key={key} style={{ color }}>{key.toUpperCase()}</span>
+        ))}
         {maMode === 'ma' ? maPeriods.map(p => (
           <span key={p} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
             <span style={{ width: 16, height: 2, background: MA_COLORS[p], display: 'inline-block' }} />

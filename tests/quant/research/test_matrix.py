@@ -10,6 +10,7 @@ from core.quant.engine.corporate_actions import CorporateActionEvent
 from core.quant.research.matrix import (
     ENGINE_BAR_COLUMNS,
     _write_event_readme,
+    build_exit_improvement_rows,
     closed_episode_rows,
     closed_trade_rows,
     count_entry_signals,
@@ -21,16 +22,39 @@ from core.quant.research.matrix import (
 from core.quant.strategy.loader import load_strategy
 
 
-def test_matrix_contains_exactly_seven_standard_and_four_ultrashort_runs() -> None:
+def test_matrix_contains_eleven_3221_and_four_brick_ultrashort_runs() -> None:
     matrix = strategy_matrix()
 
-    assert len(matrix) == 11
-    assert len({item.strategy_id for item in matrix}) == 11
-    assert sum(item.exit_profile == "zg_standard_v2" for item in matrix) == 7
+    assert len(matrix) == 15
+    assert len({item.strategy_id for item in matrix}) == 15
+    assert sum(item.exit_profile == "zg_3221_v1" for item in matrix) == 11
     assert sum(
-        item.exit_profile == "zg_brick_ultrashort_v2" for item in matrix
+        item.exit_profile == "zg_brick_3221_ultrashort_v1" for item in matrix
     ) == 4
-    assert all(item.execution.fill_at == "next_open" for item in matrix)
+
+
+def test_original_groups_keep_next_open_and_b2_groups_use_mixed_entry_timing() -> None:
+    matrix = strategy_matrix()
+    b2_specs = [
+        item
+        for item in matrix
+        if any(factor.name == "zg.b2.v1" for factor in item.factors)
+    ]
+    original_specs = [item for item in matrix if item not in b2_specs]
+
+    assert len(b2_specs) == 4
+    assert all(
+        item.execution.effective_entry_fill_at == "same_close_with_limit_fallback"
+        for item in b2_specs
+    )
+    assert all(
+        item.execution.effective_exit_fill_at == "next_open" for item in b2_specs
+    )
+    assert all(
+        item.execution.effective_entry_fill_at == "next_open"
+        and item.execution.effective_exit_fill_at == "next_open"
+        for item in original_specs
+    )
 
 
 def test_every_non_empty_buy_factor_combination_is_present() -> None:
@@ -38,7 +62,7 @@ def test_every_non_empty_buy_factor_combination_is_present() -> None:
         tuple(sorted(factor.name for factor in item.factors))
         for item in strategy_matrix()
     }
-    assert len(combinations) == 7
+    assert len(combinations) == 11
 
 
 def test_matrix_uses_b1_v2_entry_filter() -> None:
@@ -80,7 +104,7 @@ def test_matrix_market_view_keeps_volume_for_capacity_checks() -> None:
 def test_snapshots_are_valid_and_loadable(tmp_path) -> None:
     paths = write_strategy_snapshots(tmp_path)
 
-    assert len(paths) == 11
+    assert len(paths) == 15
     for path in paths:
         assert load_strategy(path).strategy_id == path.parent.name
 
@@ -209,3 +233,75 @@ def test_event_readme_handles_a_strategy_with_no_closed_events(tmp_path) -> None
     assert "闭合事件 0" in readme
     assert "胜率 无" in readme
     assert "平均收益 无" in readme
+
+
+def test_exit_improvement_rows_pair_only_original_groups() -> None:
+    baseline = [
+        {
+            "strategy_id": "b1__standard",
+            "event_win_rate": 0.40,
+            "average_event_return": -1.0,
+            "event_profit_factor": 0.8,
+            "closed_event_count": 100.0,
+        },
+        {
+            "strategy_id": "b2__standard",
+            "event_win_rate": 0.90,
+            "average_event_return": 8.0,
+            "event_profit_factor": 9.0,
+            "closed_event_count": 10.0,
+        },
+    ]
+    current = [
+        {
+            "strategy_id": "b1__standard",
+            "event_win_rate": 0.45,
+            "average_event_return": 0.5,
+            "event_profit_factor": 1.1,
+            "closed_event_count": 98.0,
+        },
+        {
+            "strategy_id": "b2__standard",
+            "event_win_rate": 0.55,
+            "average_event_return": 1.0,
+            "event_profit_factor": 1.2,
+            "closed_event_count": 12.0,
+        },
+    ]
+
+    rows = build_exit_improvement_rows(baseline, current)
+
+    assert len(rows) == 1
+    assert rows[0]["strategy_id"] == "b1__standard"
+    assert rows[0]["event_win_rate_delta"] == pytest.approx(0.05)
+    assert rows[0]["average_event_return_delta"] == pytest.approx(1.5)
+    assert rows[0]["event_profit_factor_delta"] == pytest.approx(0.3)
+    assert rows[0]["closed_event_count_delta"] == pytest.approx(-2.0)
+
+
+def test_exit_improvement_rows_preserve_undefined_current_metrics() -> None:
+    baseline = [
+        {
+            "strategy_id": "b1_brick_double5__standard",
+            "event_win_rate": 0.4,
+            "average_event_return": -1.0,
+            "event_profit_factor": 0.8,
+            "closed_event_count": 12.0,
+        }
+    ]
+    current = [
+        {
+            "strategy_id": "b1_brick_double5__standard",
+            "event_win_rate": None,
+            "average_event_return": None,
+            "event_profit_factor": None,
+            "closed_event_count": 0.0,
+        }
+    ]
+
+    row = build_exit_improvement_rows(baseline, current)[0]
+
+    assert row["current_event_win_rate"] is None
+    assert row["event_win_rate_delta"] is None
+    assert row["event_profit_factor_delta"] is None
+    assert row["closed_event_count_delta"] == pytest.approx(-12.0)

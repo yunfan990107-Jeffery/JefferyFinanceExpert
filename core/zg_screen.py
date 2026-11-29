@@ -19,16 +19,11 @@ from core.zg_indicators import (
     calc_brick, brick_signal, calc_deep_v, deep_v_signal,
     trend_status, calc_oamv, oamv_status,
 )
-from core.zg_config import (
-    B1_J_THRESHOLD, B1_LOOKBACK,
-    BRICK_STRONG_RATIO,
-)
 from core.quant.factors import compute_factor_by_ref
 
 DB = Path(__file__).resolve().parent.parent / "data" / "market_data.sqlite"
 
 MAIN_BOARD_PREFIXES = ("600", "601", "603", "605", "000", "001", "002", "003")
-MIN_SCREEN_MARKET_CAP = 20_000_000_000.0
 
 
 def is_main_board_stock(code: str, name: str = "") -> bool:
@@ -47,44 +42,13 @@ def is_main_board_stock(code: str, name: str = "") -> bool:
 
 
 def is_screening_eligible_stock(code: str, name: str, total_mv: object) -> bool:
-    """Apply the global main-board, non-ST and market-cap screening universe."""
-    try:
-        market_cap = float(total_mv)
-    except (TypeError, ValueError):
-        return False
-    return (
-        is_main_board_stock(code, name)
-        and np.isfinite(market_cap)
-        and market_cap > MIN_SCREEN_MARKET_CAP
-    )
+    """Apply the global main-board and non-ST screening universe.
 
-
-def _resolve_total_market_cap(code: str, frame: pd.DataFrame) -> float:
-    """Resolve total market cap from caller metadata, falling back to stock_list."""
-    try:
-        value = float(frame.attrs.get("total_mv", 0) or 0)
-    except (TypeError, ValueError):
-        value = 0.0
-    if np.isfinite(value) and value > 0:
-        return value
-
-    conn = sqlite3.connect(str(DB))
-    try:
-        row = conn.execute(
-            "SELECT total_mv FROM stock_list "
-            "WHERE REPLACE(REPLACE(REPLACE(LOWER(code),'sh',''),'sz',''),'bj','')=? "
-            "LIMIT 1",
-            (str(code).strip().lower().removeprefix("sh").removeprefix("sz"),),
-        ).fetchone()
-    except sqlite3.Error:
-        return 0.0
-    finally:
-        conn.close()
-    try:
-        value = float(row[0]) if row and row[0] is not None else 0.0
-    except (TypeError, ValueError):
-        return 0.0
-    return value if np.isfinite(value) else 0.0
+    ``total_mv`` is retained in the signature for API compatibility but no
+    longer participates in stock selection.
+    """
+    del total_mv
+    return is_main_board_stock(code, name)
 
 
 def _load_klines(code: str, days: int = 300) -> Optional[pd.DataFrame]:
@@ -133,42 +97,62 @@ def _resolve_klines(
     return prepared.sort_values("date", kind="stable").reset_index(drop=True)
 
 
+def _to_factor_bars(code: str, frame: pd.DataFrame) -> pd.DataFrame:
+    """Convert the screener's daily frame to the canonical factor schema."""
+    close = pd.to_numeric(frame["close"], errors="coerce")
+    bars = pd.DataFrame(
+        {
+            "ts_code": str(code),
+            "trade_date": frame["date"],
+            "open": pd.to_numeric(frame["open"], errors="coerce"),
+            "high": pd.to_numeric(frame["high"], errors="coerce"),
+            "low": pd.to_numeric(frame["low"], errors="coerce"),
+            "close": close,
+            "pre_close": close.shift(1),
+            "volume_shares": pd.to_numeric(frame["volume"], errors="coerce"),
+        },
+        index=frame.index,
+    )
+    if not bars.empty:
+        bars.loc[bars.index[0], "pre_close"] = bars.loc[bars.index[0], "close"]
+    for column in ("open", "high", "low", "close"):
+        bars[f"continuous_{column}"] = bars[column]
+    return bars
+
+
+def _screen_bool(value: object) -> bool:
+    """Treat nullable or missing factor checks as failed, never as truthy."""
+    return False if pd.isna(value) else bool(value)
+
+
 # ═══════════════════════════════════════════════════════════════════
 # 8 个策略筛选器
 # ═══════════════════════════════════════════════════════════════════
 
 def screen_B1(code: str, df: Optional[pd.DataFrame] = None) -> Dict:
-    """B1 v2：严格四项 + 缩量小阳线 + 前 10 日无 S1。"""
+    """结构化 B1 v3：第一波主升后缩量回踩的 B1 信号。"""
     df = _resolve_klines(code, df)
     if df is None:
         return {"hit": False, "score": 0, "details": "数据不足"}
-    factor_bars = pd.DataFrame(
-        {
-            "ts_code": str(code),
-            "trade_date": df["date"],
-            "open": df["open"].astype(float),
-            "close": df["close"].astype(float),
-            "pre_close": df["close"].astype(float).shift(1),
-            "volume_shares": df["volume"].astype(float),
-            "continuous_open": df["open"].astype(float),
-            "continuous_high": df["high"].astype(float),
-            "continuous_low": df["low"].astype(float),
-            "continuous_close": df["close"].astype(float),
-        }
-    )
-    factor_bars.loc[0, "pre_close"] = factor_bars.loc[0, "close"]
-    row = compute_factor_by_ref("zg.b1.v2", factor_bars).iloc[-1]
+    row = compute_factor_by_ref("zg.b1.v3", _to_factor_bars(code, df)).iloc[-1]
+    up_down_ratio = pd.to_numeric(row.get("up_down_volume_ratio"), errors="coerce")
     checks = {
-        "双线多头(白>黄)": bool(row["white_above_yellow"]),
-        f"KDJ超卖(J<{B1_J_THRESHOLD})": bool(row["j_below_16"]),
-        "价在黄线上方": bool(row["close_above_yellow"]),
-        "近5日出现过倍量(>2.4x)": bool(row["volume_spike_2_4x"]),
-        "缩量小阳线": bool(row["small_positive_candle"])
-        and bool(row["volume_contracts"]),
-        "前10日无S1": bool(row["no_s1_previous_10"]),
+        "基础B1四项": _screen_bool(row["strict_hit_4_of_4"]),
+        "缩量小阳线": _screen_bool(row["small_positive_candle"])
+        and _screen_bool(row["signal_volume_contracted"]),
+        "前10日无S1": _screen_bool(row["no_s1_previous_10"]),
+        "第一波主升结构": _screen_bool(row["impulse_structure_passed"]),
+        "阳量优势": bool(np.isfinite(up_down_ratio) and up_down_ratio >= 1.2),
+        "缩量回踩结构": _screen_bool(row["pullback_structure_passed"]),
     }
     passed = sum(1 for v in checks.values() if v)
-    return {"hit": passed == len(checks), "score": passed, "details": f"{passed}/6"}
+    score = pd.to_numeric(row.get("score_0_100"), errors="coerce")
+    return {
+        "hit": _screen_bool(row["entry_hit"]),
+        "score": round(float(score), 1) if np.isfinite(score) else 0.0,
+        "details": f"结构 {passed}/{len(checks)}",
+        "checks": checks,
+    }
 
 
 def screen_Brick(code: str, df: Optional[pd.DataFrame] = None) -> Dict:
@@ -315,60 +299,42 @@ def screen_PinBar(code: str, df: Optional[pd.DataFrame] = None) -> Dict:
 
 
 def screen_DoubleUpFive(code: str, df: Optional[pd.DataFrame] = None) -> Dict:
-    """双上五：近期价量上穿 MA5，涨停记录仅作为信号加分。"""
+    """独立双上五 v2：当日放量真上穿 MA5 的反转信号。"""
     df = _resolve_klines(code, df)
-    if df is None or len(df) < 65:
+    if df is None:
         return {"hit": False, "score": 0, "details": "数据不足"}
-    if "turnover" not in df.columns:
-        return {"hit": False, "score": 0, "details": "换手率数据缺失"}
-
-    close = pd.to_numeric(df["close"], errors="coerce")
-    volume = pd.to_numeric(df["volume"], errors="coerce")
-    turnover = pd.to_numeric(df["turnover"], errors="coerce")
-    required_tail = pd.concat(
-        [close.tail(65), volume.tail(5), turnover.tail(5)],
-        ignore_index=True,
-    )
-    if required_tail.isna().any() or not np.isfinite(required_tail.to_numpy()).all():
-        return {"hit": False, "score": 0, "details": "关键数据缺失"}
-
-    ma5 = close.rolling(5).mean()
-    volume_ma5 = volume.rolling(5).mean()
-    turnover_ma5 = turnover.rolling(5).mean()
-    crossed_ma5 = (close > ma5) & (close.shift(1) <= ma5.shift(1))
-
-    derived_pct_chg = close.pct_change(fill_method=None) * 100
-    if "pct_chg" in df.columns:
-        reported_pct_chg = pd.to_numeric(df["pct_chg"], errors="coerce")
-        effective_pct_chg = reported_pct_chg.where(
-            np.isfinite(reported_pct_chg), derived_pct_chg
-        )
-    else:
-        effective_pct_chg = derived_pct_chg
-    total_market_cap = _resolve_total_market_cap(code, df)
-
-    hard_checks = {
-        "近5日上穿MA5": bool(crossed_ma5.tail(5).any()),
-        "当前站稳MA5": bool(close.iloc[-1] > ma5.iloc[-1]),
-        "成交量大于5日均量": bool(volume.iloc[-1] > volume_ma5.iloc[-1]),
-        "总市值大于200亿元": bool(
-            total_market_cap > MIN_SCREEN_MARKET_CAP
-        ),
-        "换手率大于5%且高于5日均值": bool(
-            turnover.iloc[-1] > 5.0 and turnover.iloc[-1] > turnover_ma5.iloc[-1]
-        ),
-    }
-    limit_up_bonus = bool((effective_pct_chg.tail(10) >= 9.8).any())
+    row = compute_factor_by_ref(
+        "price_volume.double_up_five.v2",
+        _to_factor_bars(code, df),
+    ).iloc[-1]
     checks = {
-        **hard_checks,
-        "近10日出现涨停（加分）": limit_up_bonus,
+        "当日真上穿MA5": _screen_bool(row["crossed_ma5_today"]),
+        "成交量大于此前5日均量": _screen_bool(row["volume_expansion"]),
+        "阳线": _screen_bool(row["bullish_candle"]),
+        "收盘突破昨日高点": _screen_bool(row["break_previous_high"]),
+        "强势收盘位置": bool(
+            pd.to_numeric(row["close_location_value"], errors="coerce") >= 0.70
+        ),
+        "上影线可控": bool(
+            pd.to_numeric(row["upper_shadow_ratio"], errors="coerce") <= 0.30
+        ),
+        "当日涨幅1%~5%": bool(
+            1.0
+            <= pd.to_numeric(row["daily_return_pct"], errors="coerce")
+            <= 5.0
+        ),
+        "距离MA5不超过3%": bool(
+            0.0
+            < pd.to_numeric(row["distance_to_ma5_pct"], errors="coerce")
+            <= 3.0
+        ),
     }
-    hard_passed = sum(hard_checks.values())
-    bonus_score = int(limit_up_bonus)
+    passed = sum(checks.values())
+    score = pd.to_numeric(row.get("score_0_100"), errors="coerce")
     return {
-        "hit": hard_passed == len(hard_checks),
-        "score": hard_passed + bonus_score,
-        "details": f"{hard_passed}/{len(hard_checks)} · 涨停加分 {bonus_score}/1",
+        "hit": _screen_bool(row["entry_hit"]),
+        "score": round(float(score), 1) if np.isfinite(score) else 0.0,
+        "details": f"反转质量 {passed}/{len(checks)}",
         "checks": checks,
     }
 

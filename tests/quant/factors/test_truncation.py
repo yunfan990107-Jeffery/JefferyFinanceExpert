@@ -20,9 +20,13 @@ FACTOR_REFS = [
     "price.ma_cross",
     "zg.dual_line",
     "zg.kdj",
-    "zg.b1",
-    "zg.brick",
-    "price_volume.double_up_five",
+    "zg.b1.v1",
+    "zg.b1.v2",
+    "zg.b1.v3",
+    "zg.b2.v1",
+    "zg.brick.v1",
+    "price_volume.double_up_five.v1",
+    "price_volume.double_up_five.v2",
 ]
 
 PARAMS = {
@@ -55,10 +59,10 @@ def test_panel_truncation_by_date():
     bars_b = random_walk_bars(2, 200, ts_code="000001.SZ")
     panel = pd.concat([bars_a, bars_b], ignore_index=True)
 
-    full = compute_factor_by_ref("zg.b1", panel)
+    full = compute_factor_by_ref("zg.b1.v3", panel)
     cut_date = panel["trade_date"].max()
     truncated = compute_factor_by_ref(
-        "zg.b1", panel[panel["trade_date"] < cut_date]
+        "zg.b1.v3", panel[panel["trade_date"] < cut_date]
     )
 
     kept = full[full["trade_date"] < cut_date].reset_index(drop=True)

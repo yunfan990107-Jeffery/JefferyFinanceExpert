@@ -53,6 +53,8 @@ class MarketView:
     def __init__(self) -> None:
         self._bars = pd.DataFrame()
         self._close_cache: dict[tuple[date, str], dict[str, float]] = {}
+        self._daily_date: date | None = None
+        self._daily_frame = pd.DataFrame()
         self.dates: list[date] = []
 
     @classmethod
@@ -69,10 +71,24 @@ class MarketView:
         return view
 
     def bar(self, trade_date: date, ts_code: str) -> pd.Series | None:
+        daily = self._daily_bars(trade_date)
+        if daily.empty:
+            return None
         try:
-            return self._bars.loc[(trade_date, ts_code)]
+            return daily.loc[ts_code]
         except KeyError:
             return None
+
+    def _daily_bars(self, trade_date: date) -> pd.DataFrame:
+        if self._daily_date == trade_date:
+            return self._daily_frame
+        try:
+            daily = self._bars.xs(trade_date, level="trade_date")
+        except KeyError:
+            daily = pd.DataFrame()
+        self._daily_date = trade_date
+        self._daily_frame = daily
+        return daily
 
     def close_prices(
         self, trade_date: date, field: str = "close"
@@ -81,9 +97,8 @@ class MarketView:
         cached = self._close_cache.get(cache_key)
         if cached is not None:
             return cached
-        try:
-            daily = self._bars.xs(trade_date, level="trade_date")
-        except KeyError:
+        daily = self._daily_bars(trade_date)
+        if daily.empty:
             return {}
         closes = daily[field].astype(float)
         result = dict(zip(closes.index, closes.to_numpy()))
@@ -144,6 +159,7 @@ class BacktestEngine:
         pending_entries: list[OrderRequest] = []
         persistent_exits: list[OrderRequest] = []
         persistent_close_exits: list[OrderRequest] = []
+        last_valuation_prices: dict[str, float] = {}
         dates = self.market.dates
         corporate_actions = self.corporate_actions.fresh()
 
@@ -206,12 +222,17 @@ class BacktestEngine:
             close_prices = self.market.close_prices(
                 trade_date, self.valuation_field
             )
+            last_valuation_prices.update({
+                ts_code: price
+                for ts_code, price in close_prices.items()
+                if pd.notna(price) and price > 0
+            })
             equity_rows.append(
                 {
                     "trade_date": trade_date,
                     "cash": portfolio.cash,
-                    "market_value": portfolio.market_value(close_prices),
-                    "equity": portfolio.equity(close_prices),
+                    "market_value": portfolio.market_value(last_valuation_prices),
+                    "equity": portfolio.equity(last_valuation_prices),
                 }
             )
 

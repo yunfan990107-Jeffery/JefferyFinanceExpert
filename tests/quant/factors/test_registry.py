@@ -58,6 +58,7 @@ class TestRegistration:
             "zg.kdj",
             "volume.turnover",
             "zg.b1",
+            "zg.b2",
             "zg.brick",
             "price_volume.double_up_five",
         } <= names
@@ -70,6 +71,15 @@ class TestRegistration:
 
 
 class TestResolve:
+    def test_reversal_factor_versions_are_resolvable(self):
+        assert resolve("zg.b1.v1").version == "1.0.0"
+        assert resolve("zg.b1.v2").version == "2.0.0"
+        assert resolve("zg.b1.v3").version == "3.0.1"
+        assert resolve("zg.b1").version == "3.0.1"
+        assert resolve("price_volume.double_up_five.v1").version == "1.0.0"
+        assert resolve("price_volume.double_up_five.v2").version == "2.0.0"
+        assert resolve("price_volume.double_up_five").version == "2.0.0"
+
     def test_exact_name_and_version(self):
         assert resolve("zg.b1", "1.0.0").name == "zg.b1"
 

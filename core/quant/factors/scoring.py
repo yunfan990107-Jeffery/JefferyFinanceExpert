@@ -218,6 +218,80 @@ def double_up_five_score(
     return _weighted_sum(scores, DOUBLE_UP_FIVE_SUB_WEIGHTS)
 
 
+def double_up_five_v2_score(
+    *,
+    volume_ratio: pd.Series,
+    close_location: pd.Series,
+    upper_shadow_ratio: pd.Series,
+    distance_to_ma5_pct: pd.Series,
+    daily_return_pct: pd.Series,
+    break_previous_high: pd.Series,
+) -> pd.Series:
+    """双上五 v2 连续质量分：量能、收盘质量、突破与不过热程度。"""
+    volume = capped_linear_score(volume_ratio, floor=1.0, cap=2.5)
+    close_quality = pd.Series(close_location, dtype=float).clip(0.0, 1.0) * 100.0
+    shadow_quality = (
+        1.0 - pd.Series(upper_shadow_ratio, dtype=float)
+    ).clip(0.0, 1.0) * 100.0
+    candle_quality = close_quality * 0.6 + shadow_quality * 0.4
+    return (
+        volume * 0.25
+        + candle_quality * 0.20
+        + boolean_score(break_previous_high) * 0.15
+        + proximity_score(
+            distance_to_ma5_pct,
+            full_until=1.0,
+            zero_at=3.0,
+        )
+        * 0.10
+        + banded_return_score(
+            daily_return_pct,
+            full_until=3.0,
+            zero_at=5.0,
+        )
+        * 0.05
+        + 25.0
+    ).clip(0.0, 100.0)
+
+
+def b1_v3_score(
+    *,
+    impulse_gain_pct: pd.Series,
+    peak_recency_days: pd.Series,
+    up_down_volume_ratio: pd.Series,
+    pullback_volume_ratio: pd.Series,
+    retracement_ratio: pd.Series,
+    j_value: pd.Series,
+) -> pd.Series:
+    """结构化 B1 v3 连续分：主升、阳量优势、缩量回踩与超卖。"""
+    impulse = capped_linear_score(impulse_gain_pct, floor=12.0, cap=30.0)
+    recency = freshness_score(
+        pd.Series(peak_recency_days, dtype="Float64") - 2.0,
+        horizon=8,
+    )
+    impulse_component = impulse * 0.7 + recency * 0.3
+    volume_component = capped_linear_score(
+        up_down_volume_ratio,
+        floor=1.2,
+        cap=3.0,
+    )
+    pullback_component = (
+        (0.70 - pd.Series(pullback_volume_ratio, dtype=float)) / 0.40 * 100.0
+    ).clip(0.0, 100.0)
+    retracement_component = (
+        1.0
+        - (pd.Series(retracement_ratio, dtype=float) - 0.325).abs() / 0.175
+    ).clip(0.0, 1.0) * 100.0
+    oversold_component = oversold_score(j_value, floor=0.0, ceiling=16.0)
+    return (
+        impulse_component * 0.20
+        + volume_component * 0.25
+        + pullback_component * 0.25
+        + retracement_component * 0.15
+        + oversold_component * 0.15
+    ).clip(0.0, 100.0)
+
+
 def composite_score(
     b1: pd.Series,
     brick: pd.Series,

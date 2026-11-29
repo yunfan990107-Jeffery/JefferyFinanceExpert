@@ -6,6 +6,10 @@ TOOL_REGISTRY 的 key 对应 agent frontmatter 的 tools 字段。
 from __future__ import annotations
 from typing import Callable
 
+import pandas as pd
+
+from core.zg_indicators import calc_kdj, calc_macd
+
 TOOL_REGISTRY: dict[str, Callable] = {}
 
 # 工具 schema（OpenAI function-calling 格式）
@@ -83,67 +87,31 @@ except ImportError:
 # ── 技术指标工具（T2-1 验证用）────────────────────────────────
 
 def calc_indicators(kline: list[dict]) -> dict:
-    """计算 MA/MACD/KDJ。
-
-    Args:
-        kline: [{date, open, high, low, close, volume}, ...]
-
-    Returns:
-        {"ma5": ..., "ma20": ..., "macd": ..., "kdj_k": ..., "kdj_d": ...}
-    """
+    """输入按时间升序的同周期 K 线，返回研究指标序列的末值。"""
     if len(kline) < 26:
         return {"error": f"K 线数据不足（需要≥26条，当前{len(kline)}条）"}
 
-    closes = [k["close"] for k in kline]
-
-    def _sma(data, n):
-        if len(data) < n:
-            return None
-        return round(sum(data[-n:]) / n, 2)
-
-    # MA
-    ma5 = _sma(closes, 5)
-    ma20 = _sma(closes, 20)
-
-    # MACD (12, 26, 9)
-    def _ema(data, n):
-        if len(data) < n:
-            return None
-        k = 2 / (n + 1)
-        ema = sum(data[:n]) / n
-        for x in data[n:]:
-            ema = x * k + ema * (1 - k)
-        return round(ema, 2)
-
-    ema12 = _ema(closes, 12)
-    ema26 = _ema(closes, 26)
-    dif = round(ema12 - ema26, 2) if ema12 and ema26 else None
-    # 简化 MACD（不计算完整 DEA 序列，只取当前近似）
-    macd = dif
-
-    # KDJ (9, 3, 3)
-    n = min(9, len(kline))
-    highs = [k["high"] for k in kline[-n:]]
-    lows = [k["low"] for k in kline[-n:]]
-    hh = max(highs)
-    ll = min(lows)
-    rsv = round((closes[-1] - ll) / (hh - ll) * 100, 2) if hh != ll else 50.0
-    k = rsv  # 简化 K=RSV
-    d = k  # 简化 D=K
-    j = round(3 * k - 2 * d, 2)
-
+    bars = pd.DataFrame(kline)
+    closes = bars["close"]
+    macd = calc_macd(closes).iloc[-1]
+    kdj = calc_kdj(bars["high"], bars["low"], closes).iloc[-1]
     return {
-        "ma5": ma5, "ma20": ma20,
-        "macd_dif": macd,
-        "kdj_k": k, "kdj_d": d, "kdj_j": j,
-        "latest_close": closes[-1] if closes else None,
+        "ma5": round(float(closes.tail(5).mean()), 2),
+        "ma20": round(float(closes.tail(20).mean()), 2),
+        "macd_dif": float(macd.DIF),
+        "macd_dea": float(macd.DEA),
+        "macd_bar": float(macd.MACD),
+        "kdj_k": float(kdj.K),
+        "kdj_d": float(kdj.D),
+        "kdj_j": float(kdj.J),
+        "latest_close": float(closes.iloc[-1]),
     }
 
 
 register(
     "calc_indicators",
     calc_indicators,
-    "计算 MA/MACD/KDJ 技术指标。输入 K 线列表，返回各指标当前值。",
+    "输入按时间升序、同一周期和复权口径的 K 线，返回 MA5/20、MACD 的 DIF/DEA/双倍柱及 K/D/J。",
     {
         "kline": {
             "type": "array",

@@ -8,6 +8,27 @@ from core.research_models import ResearchJob
 client = TestClient(app)
 
 
+def test_stock_kline_uses_exchange_dates_to_build_weekly_and_monthly_bars(monkeypatch):
+    rows = [
+        {"date": "2026-01-29", "open": 10, "high": 12, "low": 9, "close": 11, "volume": 100},
+        {"date": "2026-01-30", "open": 11, "high": 13, "low": 8, "close": 12, "volume": 150},
+        {"date": "2026-02-02", "open": 12, "high": 14, "low": 11, "close": 13, "volume": 80},
+        {"date": "2026-02-06", "open": 13, "high": 16, "low": 12, "close": 14, "volume": 120},
+        {"date": "2026-02-09", "open": 15, "high": 17, "low": 14, "close": 16, "volume": 200},
+    ]
+    monkeypatch.setattr("api.main.data_fetcher.get_kline", lambda code, days: rows)
+    monkeypatch.setattr("api.main.data_fetcher.get_long_stock_kline", lambda code, calendar_days: rows)
+    path = "/api/stock/kline/600000"
+    assert client.get(path).json()["data"] == rows
+
+    jan = {"date": "2026-01-30", "open": 10, "high": 13, "low": 8, "close": 12, "volume": 250}
+    feb = {"date": "2026-02-09", "open": 12, "high": 17, "low": 11, "close": 16, "volume": 400}
+    assert client.get(path, params={"period": "month", "days": 2}).json()["data"] == [jan, feb]
+    feb_week = {"date": "2026-02-06", "open": 12, "high": 16, "low": 11, "close": 14, "volume": 200}
+    assert client.get(path, params={"period": "week", "days": 2}).json()["data"] == [feb_week, rows[-1]]
+    assert client.get(path, params={"period": "quarter"}).status_code == 422
+
+
 def make_job(status="queued", error=""):
     now = datetime.now().astimezone()
     return ResearchJob(

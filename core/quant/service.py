@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import time
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date
@@ -44,6 +45,8 @@ from core.quant.strategy.models import StrategySpec
 from core.quant.strategy.zg_exit import (
     BRICK_EXIT_DEFAULTS,
     BRICK_ULTRASHORT_V2_DEFAULTS,
+    BRICK_3221_ULTRASHORT_DEFAULTS,
+    EXIT_3221_DEFAULTS,
     STANDARD_EXIT_V2_DEFAULTS,
     SWING_EXIT_DEFAULTS,
     ExitAction,
@@ -71,6 +74,8 @@ DEFAULT_EXIT_PARAMS: dict[str, dict[str, Any]] = {
     "zg_brick_v1": BRICK_EXIT_DEFAULTS,
     "zg_standard_v2": STANDARD_EXIT_V2_DEFAULTS,
     "zg_brick_ultrashort_v2": BRICK_ULTRASHORT_V2_DEFAULTS,
+    "zg_3221_v1": EXIT_3221_DEFAULTS,
+    "zg_brick_3221_ultrashort_v1": BRICK_3221_ULTRASHORT_DEFAULTS,
 }
 
 
@@ -104,6 +109,17 @@ class _ExitRules:
                 if value:
                     self._exit_flags.add((ts_code, trade_date))
 
+        entry_signal = evaluate_entry(spec, signal_frame)
+        self._entry_flags = {
+            (ts_code, trade_date)
+            for ts_code, trade_date, value in zip(
+                signal_frame["ts_code"],
+                signal_frame["trade_date"],
+                entry_signal.fillna(False).astype(bool),
+            )
+            if value
+        }
+
         self._brick_ref: str | None = None
         for factor_ref in spec.factors:
             from core.quant.factors.registry import resolve
@@ -128,6 +144,8 @@ class _ExitRules:
             "zg_brick_v1",
             "zg_standard_v2",
             "zg_brick_ultrashort_v2",
+            "zg_3221_v1",
+            "zg_brick_3221_ultrashort_v1",
         }
         self._bars_by_code: dict[str, pd.DataFrame] = (
             {}
@@ -149,9 +167,11 @@ class _ExitRules:
                 prepared_brick_signals=brick_signals,
                 economic_close_field=(
                     "continuous_close"
-                    if spec.execution.fill_at == "same_close"
+                    if spec.execution.effective_exit_fill_at == "same_close"
                     else "close"
                 ),
+                entry_fill_at=spec.execution.effective_entry_fill_at,
+                entry_signal_dates=self._entry_flags,
             )
             if self._profile in zg_profiles
             else None
@@ -295,6 +315,7 @@ class _SignalExecutor:
         *,
         ignore_position_limit: bool = False,
         fixed_entry_notional: float | None = None,
+        same_close_price_field: str = "continuous_close",
     ) -> None:
         self._spec = spec
         self._exit_rules = exit_rules
@@ -309,14 +330,24 @@ class _SignalExecutor:
         self._ignore_position_limit = ignore_position_limit
         self._fixed_entry_notional = fixed_entry_notional
         self._lot_size = cost_model.lot_size
-        self._price_field = (
-            "continuous_close"
-            if spec.execution.fill_at == "same_close"
-            else "open"
+        self._entry_fill_at = spec.execution.effective_entry_fill_at
+        self._exit_fill_at = spec.execution.effective_exit_fill_at
+        if same_close_price_field not in {"close", "continuous_close"}:
+            raise ValueError(
+                "same_close_price_field must be 'close' or 'continuous_close'"
+            )
+        if self._entry_fill_at == "same_close":
+            self._entry_price_field = same_close_price_field
+        elif self._entry_fill_at == "same_close_with_limit_fallback":
+            self._entry_price_field = "close"
+        else:
+            self._entry_price_field = "open"
+        self._exit_price_field = (
+            "continuous_close" if self._exit_fill_at == "same_close" else "open"
         )
         self._valuation_field = (
-            "continuous_close"
-            if spec.execution.fill_at == "same_close"
+            same_close_price_field
+            if self._entry_fill_at == "same_close"
             else "close"
         )
 
@@ -385,7 +416,7 @@ class _SignalExecutor:
                         ),
                         trade_date,
                         quantity,
-                        price_field=self._price_field,
+                        price_field=self._exit_price_field,
                     )
                 )
                 self._pending_exit_shares[ts_code] = position.shares
@@ -422,6 +453,13 @@ class _SignalExecutor:
                 ) * self._lot_size
             if quantity <= 0:
                 continue
+            price_field = self._entry_price_field
+            if (
+                self._entry_fill_at == "same_close_with_limit_fallback"
+                and float(bar["close"])
+                >= float(bar["up_limit"]) * (1.0 - 1e-9)
+            ):
+                price_field = "open"
             orders.append(
                 entry_order(
                     Signal(
@@ -433,7 +471,7 @@ class _SignalExecutor:
                     ),
                     trade_date,
                     quantity,
-                    price_field=self._price_field,
+                    price_field=price_field,
                 )
             )
             held += 1
@@ -489,6 +527,22 @@ class QuantService:
             sync.sync_latest(end)
         return {"data_version": repository.data_version()}
 
+    def sync_industry_data(
+        self, src: str = "SW2021", level: str = "L1"
+    ) -> Mapping[str, object]:
+        repository = self._ensure_repository()
+        from core.quant.data.sync_service import SyncService
+        from core.quant.data.tushare_provider import TushareProvider
+
+        provider = self._provider or TushareProvider(
+            token=self._settings.tushare_token,
+            calls_per_minute=self._settings.calls_per_minute,
+        )
+        result = SyncService(
+            provider=provider, repository=repository
+        ).sync_industry_metadata(src=src, level=level)
+        return {**result, "status": "done"}
+
     def audit_data(self, start: date, end: date) -> Mapping[str, object]:
         repository = self._ensure_repository()
         try:
@@ -505,6 +559,46 @@ class QuantService:
             "bars": bar_count,
             "blockers": blockers,
         }
+
+    def build_context(
+        self, start: date, end: date, force: bool = False
+    ) -> Mapping[str, object]:
+        repository = self._ensure_repository()
+        from core.quant.context.builder import ContextBuilder
+
+        started = time.monotonic()
+        result = ContextBuilder(repository).build(start, end, force=force)
+        return {
+            "data_signature": result.data_signature,
+            "market_rows_written": result.market_rows_written,
+            "industry_rows_written": result.industry_rows_written,
+            "elapsed_seconds": time.monotonic() - started,
+            "quality_warnings": list(result.quality_warnings),
+        }
+
+    def research_context(
+        self,
+        strategy_path: Path,
+        start: date,
+        end: date,
+        output: Path,
+        *,
+        bootstrap_samples: int = 1000,
+        seed: int = 7,
+    ) -> Mapping[str, object]:
+        repository = self._ensure_repository()
+        from core.quant.research.context_study import run_context_study
+
+        return run_context_study(
+            repository,
+            strategy_path=strategy_path,
+            start=start,
+            end=end,
+            output=output,
+            bootstrap_samples=bootstrap_samples,
+            seed=seed,
+            cache_dir=self._settings.db_path.parent / "factor_cache",
+        )
 
     def data_status(self) -> Mapping[str, object]:
         repository = self._ensure_repository()
@@ -540,7 +634,10 @@ class QuantService:
         self._runs[run_id] = _RunState(status="running")
         try:
             spec = load_strategy(strategy_path)
-            if spec.execution.fill_at == "same_close":
+            if (
+                spec.execution.effective_entry_fill_at.startswith("same_close")
+                or spec.execution.effective_exit_fill_at == "same_close"
+            ):
                 raise ValueError(
                     "same_close 会让完整日线信号在同一收盘价成交，存在前视误差；"
                     "请改用 next_open"
@@ -565,7 +662,7 @@ class QuantService:
             executor = _SignalExecutor(spec, signal_frame, exit_rules, cost_model)
             valuation_field = (
                 "continuous_close"
-                if spec.execution.fill_at == "same_close"
+                if spec.execution.effective_entry_fill_at == "same_close"
                 else "close"
             )
             engine = BacktestEngine(
@@ -656,6 +753,8 @@ class QuantService:
             sample_start=start.isoformat(),
             sample_end=end.isoformat(),
             fill_at=spec.execution.fill_at,
+            entry_fill_at=spec.execution.effective_entry_fill_at,
+            exit_fill_at=spec.execution.effective_exit_fill_at,
         )
         payload = {
             **report,

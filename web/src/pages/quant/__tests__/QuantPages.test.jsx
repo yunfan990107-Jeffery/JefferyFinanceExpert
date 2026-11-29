@@ -2,15 +2,13 @@ import React from 'react';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import QuantOverview from '../QuantOverview';
-import QuantBacktest from '../QuantBacktest';
-import QuantScreener from '../QuantScreener';
-import QuantStockCompare from '../QuantStockCompare';
+import QuantBacktest from '../LegacyQuantBacktest';
 
 beforeEach(() => {
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+  vi.stubGlobal('fetch', vi.fn(async url => ({
     ok: true,
-    json: async () => ({ data_version: '20260827', has_token: true }),
-  }));
+    json: async () => url.endsWith('/strategies') ? {data:[{id:'strategy-one-d23',name:'策略一',version:'d56-v2'}]} : url.endsWith('/jobs') ? {data:[]} : {data:{ data_version: '20260827', latest_date:'2026-08-27', status:'ready' }},
+  })));
 });
 
 describe('量化交易系统页面', () => {
@@ -47,20 +45,4 @@ describe('量化交易系统页面', () => {
     expect(screen.getByText(/参数化草案 API 接入前/)).toBeInTheDocument();
   });
 
-  it('策略选股只在用户加载后展示示例候选', () => {
-    render(<QuantScreener />);
-
-    expect(screen.queryByText('贵州茅台')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: '加载界面示例' }));
-    expect(screen.getByText('贵州茅台')).toBeInTheDocument();
-    expect(screen.getByText('信号于收盘后形成；页面本身不创建交易订单。')).toBeInTheDocument();
-  });
-
-  it('单股页面展示多策略稳健性对比而非只展示胜率', () => {
-    render(<QuantStockCompare />);
-
-    fireEvent.click(screen.getByRole('button', { name: '加载对比示例' }));
-    expect(screen.getByText('稳定性优先，不以单一胜率排序')).toBeInTheDocument();
-    expect(screen.getByText(/只有在交易次数和样本外窗口满足门槛/)).toBeInTheDocument();
-  });
 });

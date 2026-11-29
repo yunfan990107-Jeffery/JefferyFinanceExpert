@@ -6,28 +6,17 @@ from __future__ import annotations
 import inspect
 import sqlite3
 from datetime import date, timedelta
-from pathlib import Path
 
 import pytest
 import pandas as pd
 
-# 确保 data 目录存在
-CACHE_DIR = Path(__file__).resolve().parent.parent / "data"
-CACHE_DB = CACHE_DIR / "market_data.sqlite"
-
-
 @pytest.fixture(autouse=True)
-def clean_cache():
-    """每个测试前清空缓存表（保留表结构）。"""
-    if CACHE_DB.exists():
-        conn = sqlite3.connect(str(CACHE_DB))
-        conn.executescript(
-            "DELETE FROM price_cache; DELETE FROM kline_cache; "
-            "DELETE FROM fundamentals_cache; DELETE FROM news_cache;"
-        )
-        conn.commit()
-        conn.close()
-    yield
+def isolated_cache(tmp_path, monkeypatch):
+    from core import data_fetcher
+
+    monkeypatch.setattr(data_fetcher, "CACHE_DIR", tmp_path)
+    monkeypatch.setattr(data_fetcher, "CACHE_DB", tmp_path / "market_data.sqlite")
+    data_fetcher._init_cache_tables()
 
 
 class TestPriceCache:

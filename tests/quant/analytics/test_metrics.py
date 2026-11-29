@@ -215,6 +215,27 @@ class TestComputeMetrics:
         assert metrics["excess_return"] > 0
         assert "information_ratio" in metrics
 
+    def test_benchmark_aligns_python_dates_with_timestamp_index(self):
+        equity = [100.0 * (1.01**i) for i in range(30)]
+        benchmark = [100.0 * (1.005**i) for i in range(30)]
+        df = _equity_df(equity)
+        df.index = pd.Index(index.date() for index in df.index)
+        bench_series = pd.Series(
+            benchmark,
+            index=pd.date_range("2024-01-01", periods=30, freq="B"),
+        )
+
+        metrics = compute_metrics(df, [], benchmark=bench_series)
+
+        assert np.isfinite(metrics["excess_return"])
+        assert metrics["excess_return"] > 0
+
+        ranged = df.reset_index(names="trade_date")
+        ranged_metrics = compute_metrics(ranged, [], benchmark=bench_series)
+        assert ranged_metrics["excess_return"] == pytest.approx(
+            metrics["excess_return"]
+        )
+
     def test_max_concurrent_positions_accounts_for_bonus_shares(self):
         df = _equity_df([100_000.0] * 10)
         fills = [

@@ -66,6 +66,29 @@ _FIELDS_SUSPEND = "ts_code,trade_date,suspend_timing,suspend_type"
 _FIELDS_INDEX_DAILY = (
     "ts_code,trade_date,open,high,low,close,pre_close,change,pct_chg,vol,amount"
 )
+_FIELDS_DAILY_VALUATION = "ts_code,trade_date,pe_ttm,pb,ps_ttm,dv_ttm"
+_FIELDS_MONEYFLOW = (
+    "ts_code,trade_date,buy_sm_vol,buy_sm_amount,sell_sm_vol,sell_sm_amount,"
+    "buy_md_vol,buy_md_amount,sell_md_vol,sell_md_amount,buy_lg_vol,"
+    "buy_lg_amount,sell_lg_vol,sell_lg_amount,buy_elg_vol,buy_elg_amount,"
+    "sell_elg_vol,sell_elg_amount,net_mf_vol,net_mf_amount"
+)
+_FIELDS_FINA_INDICATOR = (
+    "ts_code,ann_date,end_date,update_flag,roe_yearly,q_roe,q_dt_roe,"
+    "grossprofit_margin,q_gsprofit_margin,debt_to_assets,ocf_to_or,"
+    "q_ocf_to_sales,q_sales_yoy,q_netprofit_yoy,dt_netprofit_yoy"
+)
+_FIELDS_FORECAST = (
+    "ts_code,ann_date,end_date,type,p_change_min,p_change_max,"
+    "net_profit_min,net_profit_max,last_parent_net,first_ann_date"
+)
+_FIELDS_INDEX_CLASSIFY = (
+    "index_code,industry_name,level,industry_code,is_pub,parent_code,src"
+)
+_FIELDS_INDEX_MEMBER_ALL = (
+    "l1_code,l1_name,l2_code,l2_name,l3_code,l3_name,"
+    "ts_code,name,in_date,out_date,is_new"
+)
 
 _DATE_COLUMNS = (
     "trade_date",
@@ -82,6 +105,9 @@ _DATE_COLUMNS = (
     "div_listdate",
     "imp_ann_date",
     "base_date",
+    "in_date",
+    "out_date",
+    "first_ann_date",
 )
 
 
@@ -320,3 +346,123 @@ class TushareProvider:
             end_date=_format_date(end),
             fields=_FIELDS_INDEX_DAILY,
         )
+
+    def daily_valuation(self, trade_date: date) -> pd.DataFrame:
+        return self._call(
+            "daily_basic",
+            trade_date=_format_date(trade_date),
+            fields=_FIELDS_DAILY_VALUATION,
+        )
+
+    def moneyflow(self, trade_date: date) -> pd.DataFrame:
+        return self._call(
+            "moneyflow",
+            trade_date=_format_date(trade_date),
+            fields=_FIELDS_MONEYFLOW,
+        )
+
+    def financial_indicators(
+        self, ts_code: str, start: date, end: date
+    ) -> pd.DataFrame:
+        """Fetch a stock's indicators in bounded report-period chunks.
+
+        ``fina_indicator`` is capped at 100 rows and commonly returns both
+        update flags for one filing. Six-year chunks normally contain 48
+        quarterly flag rows, leaving ample room for corrections below the cap.
+        For an identical announcement/report pair the original row (flag 0)
+        is retained to avoid silently importing later restatements into the
+        historical point-in-time record.
+        """
+        if start > end:
+            raise QuantError("financial indicator start must not exceed end")
+        frames: list[pd.DataFrame] = []
+        chunk_start = start
+        while chunk_start <= end:
+            chunk_end = min(
+                end,
+                date(chunk_start.year + 5, 12, 31),
+            )
+            frame = self._call(
+                "fina_indicator",
+                ts_code=ts_code,
+                start_date=_format_date(chunk_start),
+                end_date=_format_date(chunk_end),
+                fields=_FIELDS_FINA_INDICATOR,
+            )
+            if frame is not None and not frame.empty:
+                frames.append(frame)
+            chunk_start = date(chunk_end.year + 1, 1, 1)
+        if not frames:
+            return pd.DataFrame(columns=_FIELDS_FINA_INDICATOR.split(","))
+        combined = pd.concat(frames, ignore_index=True)
+        combined["_original"] = combined["update_flag"].astype(str).eq("0")
+        combined = combined.sort_values(
+            ["ts_code", "ann_date", "end_date", "_original"],
+            ascending=[True, True, True, False],
+            kind="mergesort",
+        )
+        return (
+            combined.drop_duplicates(
+                subset=["ts_code", "ann_date", "end_date"], keep="first"
+            )
+            .drop(columns="_original")
+            .reset_index(drop=True)
+        )
+
+    def forecasts(
+        self, ts_code: str, start: date, end: date
+    ) -> pd.DataFrame:
+        frame = self._call(
+            "forecast",
+            ts_code=ts_code,
+            start_date=_format_date(start),
+            end_date=_format_date(end),
+            fields=_FIELDS_FORECAST,
+        )
+        columns = _FIELDS_FORECAST.replace("type", "forecast_type").split(",")
+        if frame is None or frame.empty:
+            return pd.DataFrame(columns=columns)
+        normalized = frame.rename(columns={"type": "forecast_type"}).copy()
+        return (
+            normalized.drop_duplicates(
+                subset=["ts_code", "ann_date", "end_date", "forecast_type"],
+                keep="last",
+            )
+            .reindex(columns=columns)
+            .reset_index(drop=True)
+        )
+
+    def industry_classify(self, src: str = "SW2021") -> pd.DataFrame:
+        frame = self._call(
+            "index_classify", src=src, fields=_FIELDS_INDEX_CLASSIFY
+        )
+        if frame is None or frame.empty:
+            return pd.DataFrame()
+        normalized = frame.copy()
+        normalized["src"] = src
+        return normalized
+
+    def industry_members(
+        self, index_code: str, level: str = "L1", is_new: str = "Y"
+    ) -> pd.DataFrame:
+        normalized_level = str(level).upper()
+        if normalized_level not in {"L1", "L2", "L3"}:
+            raise QuantError(
+                f"unknown industry level {level!r}: expected L1, L2 or L3"
+            )
+        normalized_is_new = str(is_new).upper()
+        code_column = f"{normalized_level.lower()}_code"
+        frame = self._call(
+            "index_member_all",
+            **{
+                code_column: index_code,
+                "is_new": normalized_is_new,
+                "fields": _FIELDS_INDEX_MEMBER_ALL,
+            },
+        )
+        columns = ["index_code", "ts_code", "in_date", "out_date", "is_new"]
+        if frame is None or frame.empty:
+            return pd.DataFrame(columns=columns)
+        normalized = frame.rename(columns={code_column: "index_code"}).copy()
+        normalized["index_code"] = normalized["index_code"].fillna(index_code)
+        return normalized.reindex(columns=columns)

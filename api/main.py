@@ -8,6 +8,7 @@ from __future__ import annotations
 import sys
 import logging
 from pathlib import Path
+from typing import Literal
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -16,6 +17,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from api.quant import router as quant_router
+from api.long_term import router as long_term_router
+from api.strategy_platform import router as strategy_platform_router
+from api.daily_picks import router as daily_picks_router
+from api.daily_picks_charts import router as daily_picks_charts_router
+from api.dashboard import router as dashboard_router
 
 from core import data_fetcher, intel, calibration, portfolio
 from core.feishu_client import FeishuClient
@@ -41,6 +47,11 @@ app.add_middleware(
 )
 
 app.include_router(quant_router)
+app.include_router(long_term_router)
+app.include_router(strategy_platform_router)
+app.include_router(daily_picks_router)
+app.include_router(daily_picks_charts_router)
+app.include_router(dashboard_router)
 
 _market_db = Path(__file__).resolve().parent.parent / "data" / "market_data.sqlite"
 research_store = ResearchStore(_market_db)
@@ -431,9 +442,14 @@ def stock_price(code: str):
 
 
 @app.get("/api/stock/kline/{code}")
-def stock_kline(code: str, days: int = 60):
-    """获取个股K线。"""
-    result = data_fetcher.get_kline(code, days=days)
+def stock_kline(code: str, days: int = Query(60, ge=1),
+                period: Literal["day", "week", "month"] = "day"):
+    """获取个股 K 线，周线及月线的 days 表示最多返回的根数。"""
+    if period == "day":
+        return {"data": data_fetcher.get_kline(code, days=days)}
+    calendar_days = {"week": 7, "month": 31}[period] * (min(days, 500) + 1)
+    rows = data_fetcher.get_long_stock_kline(code, calendar_days=calendar_days)
+    result = data_fetcher.aggregate_kline(rows, period)[-days:]
     return {"data": result}
 
 

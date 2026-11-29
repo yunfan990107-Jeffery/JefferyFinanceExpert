@@ -2,6 +2,7 @@
 
 export function calcEMA(data, period) {
   const result = new Array(data.length).fill(null);
+  if (data.length < period) return result;
   const alpha = 2 / (period + 1);
   let sum = 0;
   for (let i = 0; i < period; i++) sum += data[i].close;
@@ -16,25 +17,27 @@ export function calcEMA(data, period) {
 
 export function calcMACD(data) {
   const ema12 = calcEMA(data, 12);
-  const ema26 = calcEMA(data, 26);
+  const slowPeriod = 26;
+  const signalPeriod = 9;
+  const ema26 = calcEMA(data, slowPeriod);
+  const firstDif = slowPeriod - 1;
+  const firstSignal = firstDif + signalPeriod - 1;
+  const signalAlpha = 2 / (signalPeriod + 1);
   const dif = new Array(data.length).fill(null);
   const dea = new Array(data.length).fill(null);
   const macd = new Array(data.length).fill(null);
-  for (let i = 25; i < data.length; i++) {
-    if (ema12[i] != null && ema26[i] != null) dif[i] = ema12[i] - ema26[i];
-  }
-  const alpha = 2 / (9 + 1);
-  let deaVal = 0, count = 0;
-  for (let i = 25; i < data.length; i++) {
-    if (dif[i] != null) {
-      if (count < 9) { deaVal += dif[i]; count++; }
-      else deaVal = dif[i] * alpha + deaVal * (1 - alpha);
-      if (count === 9) { dea[i] = deaVal / 9; count++; }
-      else if (count > 9) dea[i] = deaVal;
+  let initialDifSum = 0;
+  for (let i = firstDif; i < data.length; i++) {
+    dif[i] = ema12[i] - ema26[i];
+    if (i < firstSignal) {
+      initialDifSum += dif[i];
+      continue;
     }
-  }
-  for (let i = 0; i < data.length; i++) {
-    if (dif[i] != null && dea[i] != null) macd[i] = (dif[i] - dea[i]) * 2;
+    // Seed the 9-period signal with its mean, then smooth from that value.
+    dea[i] = i === firstSignal
+      ? (initialDifSum + dif[i]) / signalPeriod
+      : dea[i - 1] + signalAlpha * (dif[i] - dea[i - 1]);
+    macd[i] = 2 * (dif[i] - dea[i]);
   }
   return { dif, dea, macd };
 }

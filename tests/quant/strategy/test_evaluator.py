@@ -97,6 +97,31 @@ class TestConditionTree:
 
 
 class TestSignalFrame:
+    def test_new_reversal_factor_refs_build_and_evaluate(self):
+        spec = parse_strategy(
+            {
+                "strategy_id": "new-reversal-refs",
+                "version": "1.0.0",
+                "universe": "current_mainboard_non_st",
+                "factors": [
+                    {"name": "zg.b1.v3"},
+                    {"name": "price_volume.double_up_five.v2"},
+                ],
+                "entry": {
+                    "field": "price_volume.double_up_five.v2.entry_hit",
+                    "op": "eq",
+                    "value": True,
+                },
+            }
+        )
+        frame = build_signal_frame(spec, random_walk_bars(12, 180))
+
+        assert "zg.b1.v3.entry_hit" in frame.columns
+        assert "price_volume.double_up_five.v2.entry_hit" in frame.columns
+        actual = evaluate_entry(spec, frame)
+        expected = frame["price_volume.double_up_five.v2.entry_hit"].astype("boolean")
+        pd.testing.assert_series_equal(actual, expected, check_names=False)
+
     def test_factor_cache_reuses_identical_input(
         self, tmp_path, monkeypatch
     ):

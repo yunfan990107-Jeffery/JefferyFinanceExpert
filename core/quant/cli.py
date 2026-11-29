@@ -26,10 +26,19 @@ from core.quant.service import QuantService
 
 
 def _parse_date(text: str) -> date:
+    if len(text) == 10 and text[4] == "-" and text[7] == "-":
+        try:
+            return date.fromisoformat(text)
+        except ValueError as error:
+            raise QuantError(
+                f"invalid date {text!r}: expected YYYYMMDD or YYYY-MM-DD"
+            ) from error
     try:
         return date.fromisoformat(f"{text[0:4]}-{text[4:6]}-{text[6:8]}")
     except (ValueError, IndexError) as error:
-        raise QuantError(f"invalid date {text!r}: expected YYYYMMDD") from error
+        raise QuantError(
+            f"invalid date {text!r}: expected YYYYMMDD or YYYY-MM-DD"
+        ) from error
 
 
 def _make_service(args) -> QuantService:
@@ -59,6 +68,33 @@ def _cmd_data_sync(args, service: QuantService) -> dict:
 
 def _cmd_data_audit(args, service: QuantService) -> dict:
     return dict(service.audit_data(_parse_date(args.start), _parse_date(args.end)))
+
+
+def _cmd_data_sync_industry(args, service: QuantService) -> dict:
+    return dict(service.sync_industry_data(src=args.src, level=args.level))
+
+
+def _cmd_build_context(args, service: QuantService) -> dict:
+    return dict(
+        service.build_context(
+            _parse_date(args.start),
+            _parse_date(args.end),
+            force=args.force,
+        )
+    )
+
+
+def _cmd_research_context(args, service: QuantService) -> dict:
+    return dict(
+        service.research_context(
+            Path(args.strategy),
+            _parse_date(args.start),
+            _parse_date(args.end),
+            Path(args.output),
+            bootstrap_samples=int(args.bootstrap_samples),
+            seed=int(args.seed),
+        )
+    )
 
 
 def _cmd_backtest_run(args, service: QuantService) -> dict:
@@ -110,6 +146,33 @@ def build_parser() -> argparse.ArgumentParser:
     p_audit.add_argument("--start", required=True)
     p_audit.add_argument("--end", required=True)
     p_audit.set_defaults(func=_cmd_data_audit)
+
+    p_industry = data_sub.add_parser(
+        "sync-industry", help="同步申万行业分类与历史成员"
+    )
+    p_industry.add_argument("--db", default=None)
+    p_industry.add_argument("--src", default="SW2021")
+    p_industry.add_argument("--level", choices=("L1", "L2", "L3"), default="L1")
+    p_industry.set_defaults(func=_cmd_data_sync_industry)
+
+    p_build_context = sub.add_parser("build-context", help="构建市场/行业环境状态缓存")
+    p_build_context.add_argument("--db", default=None, help="DuckDB 路径")
+    p_build_context.add_argument("--start", required=True, help="开始日期 YYYYMMDD")
+    p_build_context.add_argument("--end", required=True, help="结束日期 YYYYMMDD")
+    p_build_context.add_argument("--force", action="store_true", help="忽略缓存并重算")
+    p_build_context.set_defaults(func=_cmd_build_context)
+
+    p_research_context = sub.add_parser(
+        "research-context", help="运行双上五市场/行业环境条件收益研究"
+    )
+    p_research_context.add_argument("--db", default=None, help="DuckDB 路径")
+    p_research_context.add_argument("--strategy", required=True)
+    p_research_context.add_argument("--start", required=True)
+    p_research_context.add_argument("--end", required=True)
+    p_research_context.add_argument("--output", required=True)
+    p_research_context.add_argument("--bootstrap-samples", type=int, default=1000)
+    p_research_context.add_argument("--seed", type=int, default=7)
+    p_research_context.set_defaults(func=_cmd_research_context)
 
     backtest = sub.add_parser("backtest", help="回测命令")
     backtest_sub = backtest.add_subparsers(dest="backtest_command", required=True)

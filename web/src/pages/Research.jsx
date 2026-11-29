@@ -6,7 +6,18 @@ import WatchToggleButton from '../components/WatchToggleButton';
 import '../components/research/research.css';
 import { apiFetch, apiRequest } from '../api';
 
-const PERIOD_DAYS = { 日线: 500, 周线: 104, 月线: 48 };
+const KLINE_PERIODS = {
+  日线: { period: 'day', days: 500 },
+  周线: { period: 'week', days: 104 },
+  月线: { period: 'month', days: 48 },
+};
+
+async function fetchKline(code, label) {
+  const { period, days } = KLINE_PERIODS[label];
+  const prices = await apiFetch(`/api/stock/kline/${code}?days=${days}&period=${period}`);
+  if (!prices?.length) throw new Error(`暂无可用的${label}数据`);
+  return prices;
+}
 const STAGE_LABELS = {
   snapshot: '整理行情、财务与外部事实',
   quality_gate: '执行严格数据质量门槛',
@@ -76,12 +87,11 @@ export default function Research() {
     setJob(null);
     try {
       const [prices, fundamentals, zg, currentReport] = await Promise.all([
-        apiFetch(`/api/stock/kline/${code}?days=${PERIOD_DAYS[kPeriod]}`),
+        fetchKline(code, kPeriod),
         apiFetch(`/api/stock/fundamentals/${code}`),
         apiFetch(`/api/zg/${code}`),
         apiRequest(`/api/research/ai/${code}/current`).catch(() => null),
       ]);
-      if (!prices?.length) throw new Error('暂无可用 K 线数据');
       setSelectedCode(code);
       setKlineData(prices);
       setStockInfo(fundamentals || null);
@@ -96,7 +106,7 @@ export default function Research() {
   }, [cancelPolling, kPeriod]);
 
   const doResearch = useCallback(async () => {
-    if (!query.trim()) return;
+    if (loading || !query.trim()) return;
     const code = await resolveCode(query);
     if (!code) {
       setError('未找到该股票');
@@ -104,13 +114,21 @@ export default function Research() {
     }
     setQuery(code);
     await loadStock(code);
-  }, [loadStock, query, resolveCode]);
+  }, [loadStock, loading, query, resolveCode]);
 
-  useEffect(() => {
-    if (selectedCode) loadStock(selectedCode);
-    // selectedCode deliberately omitted: this effect only reacts to period changes.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [kPeriod]);
+  const changeKPeriod = async label => {
+    if (loading || label === kPeriod) return;
+    setLoading(true);
+    setError('');
+    try {
+      setKlineData(await fetchKline(selectedCode, label));
+      setKPeriod(label);
+    } catch (requestError) {
+      setError(requestError.message || 'K 线数据加载失败');
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const waitOneSecond = () => new Promise(resolve => {
     timerRef.current = setTimeout(resolve, 1000);
@@ -153,6 +171,7 @@ export default function Research() {
   }, [cancelPolling, selectedCode]);
 
   const lastBar = klineData[klineData.length - 1];
+  const dailyChart = kPeriod === '日线';
 
   return (
     <div className="research-page">
@@ -177,6 +196,7 @@ export default function Research() {
                   <button
                     key={item.code}
                     type="button"
+                    disabled={loading}
                     onClick={() => {
                       const code = item.code.replace(/^(sh|sz|bj)/i, '');
                       setQuery(code);
@@ -208,23 +228,28 @@ export default function Research() {
                   <code>{selectedCode}</code>
                 </div>
                 <div className="research-controls">
-                  {Object.keys(PERIOD_DAYS).map(period => (
-                    <button key={period} type="button" className={kPeriod === period ? 'is-active' : ''} onClick={() => setKPeriod(period)}>{period}</button>
+                  {Object.keys(KLINE_PERIODS).map(period => (
+                    <button key={period} type="button" disabled={loading} aria-pressed={kPeriod === period}
+                      className={kPeriod === period ? 'is-active' : ''} onClick={() => changeKPeriod(period)}>{period}</button>
                   ))}
                   <button type="button" onClick={() => setSubIndicator(value => value === 'macd' ? 'kdj' : 'macd')}>{subIndicator.toUpperCase()}</button>
-                  <button type="button" className={showZgLines ? 'is-active' : ''} onClick={() => setShowZgLines(value => !value)}>黄白线</button>
-                  <button type="button" className={showBrick ? 'is-active' : ''} onClick={() => setShowBrick(value => !value)}>砖型图</button>
+                  {dailyChart && (
+                    <>
+                      <button type="button" className={showZgLines ? 'is-active' : ''} onClick={() => setShowZgLines(value => !value)}>黄白线</button>
+                      <button type="button" className={showBrick ? 'is-active' : ''} onClick={() => setShowBrick(value => !value)}>砖型图</button>
+                    </>
+                  )}
                 </div>
               </div>
               <KlineChart
                 data={klineData}
                 height={520}
                 subIndicator={subIndicator}
-                maMode={showZgLines ? 'zg' : 'ma'}
-                zgSeries={zgData?.chart}
-                showZgLines={showZgLines}
+                maMode={dailyChart && showZgLines ? 'zg' : 'ma'}
+                zgSeries={dailyChart ? zgData?.chart : null}
+                showZgLines={dailyChart && showZgLines}
               />
-              {showBrick && <BrickChart data={zgData?.chart?.brick || []} />}
+              {dailyChart && showBrick && <BrickChart data={zgData?.chart?.brick || []} />}
               {lastBar && (
                 <div className="research-ohlc">
                   <span>开 {lastBar.open?.toFixed(2)}</span>

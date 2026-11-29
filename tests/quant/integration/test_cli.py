@@ -31,6 +31,36 @@ class FakeService:
         self.calls.append(("audit_data", start, end))
         return {"data_version": "20260107", "bars": 3, "blockers": []}
 
+    def sync_industry_data(self, src="SW2021", level="L1"):
+        self.calls.append(("sync_industry_data", src, level))
+        return {"src": src, "level": level, "status": "done"}
+
+    def build_context(self, start, end, force=False):
+        self.calls.append(("build_context", start, end, force))
+        return {
+            "data_signature": "abc123",
+            "market_rows_written": 2,
+            "industry_rows_written": 3,
+            "elapsed_seconds": 0.01,
+            "quality_warnings": [],
+        }
+
+    def research_context(
+        self, strategy_path, start, end, output, bootstrap_samples=1000, seed=7
+    ):
+        self.calls.append(
+            (
+                "research_context",
+                strategy_path,
+                start,
+                end,
+                output,
+                bootstrap_samples,
+                seed,
+            )
+        )
+        return {"status": "done", "output": str(output)}
+
     def submit_backtest(self, strategy_path, start, end):
         self.calls.append(("submit_backtest", strategy_path, start, end))
         return self._run_id
@@ -108,6 +138,73 @@ def test_data_audit(run_cli, fake_service: FakeService) -> None:
     assert code == 0
     assert fake_service.calls[0][0] == "audit_data"
     assert json.loads(out)["bars"] == 3
+
+
+def test_data_sync_industry(run_cli, fake_service: FakeService) -> None:
+    code, out, err = run_cli(
+        ["data", "sync-industry", "--src", "SW2021", "--level", "L1"]
+    )
+
+    assert code == 0
+    assert err == ""
+    assert fake_service.calls[0] == ("sync_industry_data", "SW2021", "L1")
+    assert json.loads(out)["status"] == "done"
+
+
+def test_build_context_top_level_command_parses_dates_and_force(
+    run_cli, fake_service: FakeService
+) -> None:
+    code, out, err = run_cli(
+        ["build-context", "--start", "20160101", "--end", "20260827", "--force"]
+    )
+
+    assert code == 0
+    assert err == ""
+    assert fake_service.calls[0] == (
+        "build_context",
+        date(2016, 1, 1),
+        date(2026, 8, 27),
+        True,
+    )
+    payload = json.loads(out)
+    assert payload["data_signature"] == "abc123"
+    assert payload["market_rows_written"] == 2
+
+
+def test_research_context_command_accepts_iso_and_compact_dates(
+    run_cli, fake_service: FakeService, tmp_path: Path
+) -> None:
+    output = tmp_path / "context-study"
+    code, out, err = run_cli(
+        [
+            "research-context",
+            "--strategy",
+            "config/quant/strategies/double_up_five_only_v1.json",
+            "--start",
+            "2016-01-01",
+            "--end",
+            "20240830",
+            "--output",
+            str(output),
+            "--bootstrap-samples",
+            "23",
+            "--seed",
+            "9",
+        ]
+    )
+
+    assert code == 0
+    assert err == ""
+    assert fake_service.calls[0] == (
+        "research_context",
+        Path("config/quant/strategies/double_up_five_only_v1.json"),
+        date(2016, 1, 1),
+        date(2024, 8, 30),
+        output,
+        23,
+        9,
+    )
+    assert json.loads(out)["status"] == "done"
 
 
 def test_backtest_run_returns_status(run_cli, fake_service: FakeService, tmp_path) -> None:

@@ -2,7 +2,7 @@
 .env
 *.key
 
-# 数据（飞书是真相源；本地仅缓存，可再生）
+# 本地数据含账本、行情缓存和冻结输入，备份与保留方式见 docs/项目架构与保存规范.md
 cache/
 *.sqlite
 *.db
@@ -12,10 +12,20 @@ cache/
 *.duckdb
 *.duckdb.wal
 data/quant/
+data/strategy_two/
+
+# 策略二的大明细仅本地保留，Git 保存代码、摘要和内容哈希。
+research/backtests/2026-10-22-strategy-two-brick/**/*.parquet
 
 # 全量事件研究的高容量原始明细（本地保留，Git 仅存摘要与案例）
 research/backtests/2026-08-30-full-signal-event-study/*/report.json
 research/backtests/2026-08-30-full-signal-event-study/*/trades.csv
+research/backtests/2026-08-30-3221-b2-event-study/*/report.json
+research/backtests/2026-08-30-3221-b2-event-study/*/trades.csv
+research/backtests/2026-09-02-b1v3-double5v2-event-study/*/report.json
+research/backtests/2026-09-02-b1v3-double5v2-event-study/*/trades.csv
+research/backtests/2026-09-02-b1v3-double5v2-event-study/*/signal_features.csv
+research/backtests/2026-09-03-entry-signal-forward-return-study/**/events_*.parquet
 
 # Python
 __pycache__/
@@ -47,3 +57,5 @@ logs/
 .claude/
 .superpowers/
 .worktrees/
+research/backtests/*-double5-v1-exit-comparison/events*.parquet
+research/backtests/*-double5-v1-exit-comparison/daily_paths*.parquet

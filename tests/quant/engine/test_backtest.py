@@ -188,6 +188,36 @@ class TestEngineLifecycle:
         ].iloc[0]
         assert after == pytest.approx(before)
 
+    def test_suspended_position_keeps_last_close_for_daily_valuation(self):
+        bars = make_bars(["600000.SH", "000001.SZ"], 5)
+        dates = list(bars["trade_date"].unique())
+        held = bars["ts_code"].eq("600000.SH")
+        bars.loc[held, ["open", "high", "low", "close"]] = 10.0
+        bars = bars.loc[
+            ~(
+                bars["ts_code"].eq("600000.SH")
+                & bars["trade_date"].eq(dates[2])
+            )
+        ].copy()
+        zero_costs = CostModel(
+            commission_rate=0,
+            min_commission=0,
+            stamp_duty_rate=0,
+            transfer_fee_rate=0,
+        )
+
+        result = BacktestEngine(bars, 1_000_000, zero_costs).run(
+            _entry_provider(dates[0])
+        )
+
+        before = result.equity_curve.loc[
+            result.equity_curve["trade_date"] == dates[1], "equity"
+        ].iloc[0]
+        suspended = result.equity_curve.loc[
+            result.equity_curve["trade_date"] == dates[2], "equity"
+        ].iloc[0]
+        assert suspended == pytest.approx(before)
+
     def test_equity_curve_length_matches_trading_days(self):
         bars = make_bars(["600000.SH", "000001.SZ"], 40)
         engine = BacktestEngine(bars, 1_000_000)

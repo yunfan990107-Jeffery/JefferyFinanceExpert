@@ -43,7 +43,9 @@ def test_daily_k_download_backfills_screening_fields(monkeypatch):
     assert rows[-1][9] == 2.0
 
 
-def test_signal_sync_only_visits_non_st_main_board_stocks(monkeypatch):
+def test_signal_sync_visits_all_non_st_main_board_stocks_regardless_of_market_cap(
+    monkeypatch,
+):
     conn = sqlite3.connect(":memory:")
     conn.execute("CREATE TABLE daily_k (code TEXT)")
     conn.execute("CREATE TABLE stock_list (code TEXT, name TEXT, total_mv REAL)")
@@ -77,7 +79,7 @@ def test_signal_sync_only_visits_non_st_main_board_stocks(monkeypatch):
 
     sync_daily.sync_zg_signals(conn)
 
-    assert visited == ["000001", "600000"]
+    assert visited == ["000001", "600000", "600999"]
     assert conn.execute("SELECT COUNT(*) FROM zg_signals").fetchone()[0] == 0
 
 

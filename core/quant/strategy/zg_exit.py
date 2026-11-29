@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+from bisect import bisect_left
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Mapping
@@ -59,6 +60,25 @@ BRICK_ULTRASHORT_V2_DEFAULTS: dict[str, Any] = {
     **STANDARD_EXIT_V2_DEFAULTS,
 }
 
+EXIT_3221_DEFAULTS: dict[str, Any] = {
+    "hard_stop_enabled": True,
+    "signal_stop_buffer_pct": 0.0,
+    "yellow_break_days": 1,
+    "didi_enabled": True,
+    "s1_decline_pct": 3.0,
+    "s1_volume_ratio": 1.5,
+    "s1_doji_body_pct": 1.0,
+    "s1_high_lookback": 20,
+    "escape_min_runup_pct": 0.03,
+    "escape_max_days": 4,
+    "take_profit_returns": (0.20, 0.35, 0.51875),
+    "take_profit_cumulative_sold": (0.30, 0.50, 0.70),
+}
+
+BRICK_3221_ULTRASHORT_DEFAULTS: dict[str, Any] = {
+    **EXIT_3221_DEFAULTS,
+}
+
 
 @dataclass(frozen=True)
 class ExitAction:
@@ -75,6 +95,7 @@ class ExitAction:
 @dataclass
 class _PositionState:
     entry_date: date
+    entry_index: int = 0
     peak: float = 0.0
     bbi_profit_taken: bool = False
     dd_stages: int = 0
@@ -85,6 +106,8 @@ class _PositionState:
     white_break_taken: bool = False
     had_profit: bool = False
     flight_half_taken: bool = False
+    stood_above_white: bool = False
+    take_profit_stage: int = 0
 
 
 def bbi_line(close: pd.Series) -> pd.Series:
@@ -149,6 +172,58 @@ def is_s1(
     )
 
 
+def is_volume_bearish_s1(
+    frame: pd.DataFrame,
+    index: int,
+    *,
+    decline_pct: float = 3.0,
+    volume_ratio: float = 1.5,
+) -> bool:
+    """新 S1：跌幅、阴线和此前五日均量同时满足，边界计入。"""
+    if index < 5:
+        return False
+    row = frame.iloc[index]
+    pre_close = float(row["pre_close"])
+    prior_average = float(frame["volume_shares"].iloc[index - 5 : index].mean())
+    decline = (pre_close - float(row["close"])) / max(pre_close, 1e-9) * 100.0
+    return bool(
+        decline + 1e-9 >= abs(decline_pct)
+        and float(row["close"]) < float(row["open"])
+        and prior_average > 0
+        and float(row["volume_shares"]) + 1e-9
+        >= prior_average * volume_ratio
+    )
+
+
+def is_high_volume_doji(
+    frame: pd.DataFrame,
+    index: int,
+    *,
+    lookback: int = 20,
+    body_pct: float = 1.0,
+    volume_ratio: float = 1.5,
+) -> bool:
+    """新 S1：近二十日最高位的放量十字星。"""
+    if index < max(lookback - 1, 5):
+        return False
+    row = frame.iloc[index]
+    open_price = float(row["open"])
+    if open_price <= 0:
+        return False
+    prior_average = float(frame["volume_shares"].iloc[index - 5 : index].mean())
+    rolling_high = float(
+        frame["high"].iloc[index - lookback + 1 : index + 1].max()
+    )
+    candle_body_pct = abs(float(row["close"]) / open_price - 1.0) * 100.0
+    return bool(
+        float(row["high"]) + 1e-9 >= rolling_high
+        and candle_body_pct <= body_pct + 1e-9
+        and prior_average > 0
+        and float(row["volume_shares"]) + 1e-9
+        >= prior_average * volume_ratio
+    )
+
+
 def prepare_zg_exit_frames(bars: pd.DataFrame) -> dict[str, pd.DataFrame]:
     """Precompute immutable per-security series shared by strategy runs."""
     frames: dict[str, pd.DataFrame] = {}
@@ -165,6 +240,7 @@ def prepare_zg_exit_frames(bars: pd.DataFrame) -> dict[str, pd.DataFrame]:
         "continuous_low",
         "continuous_close",
         "is_st_approx",
+        "up_limit",
     ]
     for code, raw in bars.groupby("ts_code", sort=False):
         frame = raw.sort_values("trade_date")[required].reset_index(drop=True).copy()
@@ -173,6 +249,23 @@ def prepare_zg_exit_frames(bars: pd.DataFrame) -> dict[str, pd.DataFrame]:
         frame["__yellow"] = yellow_line(close)
         frame["__bbi"] = bbi_line(close)
         frame["__return_pct"] = close.pct_change(fill_method=None) * 100.0
+        volume = frame["volume_shares"].astype(float)
+        frame["__prior_volume_5"] = volume.shift(1).rolling(5).mean()
+        frame["__rolling_high_20"] = frame["high"].astype(float).rolling(20).max()
+        yellow_below = close < frame["__yellow"]
+        frame["__yellow_below_streak"] = (
+            yellow_below.groupby((~yellow_below).cumsum()).cumsum().astype("int32")
+        )
+        previous_bearish = (
+            frame["continuous_close"].shift(1)
+            < frame["continuous_open"].shift(1)
+        )
+        current_bearish = frame["continuous_close"] < frame["continuous_open"]
+        frame["__didi_stop"] = (
+            previous_bearish
+            & current_bearish
+            & (frame["continuous_close"] < frame["continuous_low"].shift(1))
+        )
         frames[code] = frame
     return frames
 
@@ -194,12 +287,16 @@ class ZGExitRules:
         prepared_frames: Mapping[str, pd.DataFrame] | None = None,
         prepared_brick_signals: pd.DataFrame | None = None,
         economic_close_field: str = "close",
+        entry_fill_at: str = "next_open",
+        entry_signal_dates: set[tuple[str, date]] | None = None,
     ) -> None:
         known_profiles = {
             "zg_swing_v1",
             "zg_brick_v1",
             "zg_standard_v2",
             "zg_brick_ultrashort_v2",
+            "zg_3221_v1",
+            "zg_brick_3221_ultrashort_v1",
         }
         if profile not in known_profiles:
             raise ValueError(f"unsupported ZG exit profile: {profile}")
@@ -215,15 +312,23 @@ class ZGExitRules:
             "zg_brick_v1": BRICK_EXIT_DEFAULTS,
             "zg_standard_v2": STANDARD_EXIT_V2_DEFAULTS,
             "zg_brick_ultrashort_v2": BRICK_ULTRASHORT_V2_DEFAULTS,
+            "zg_3221_v1": EXIT_3221_DEFAULTS,
+            "zg_brick_3221_ultrashort_v1": BRICK_3221_ULTRASHORT_DEFAULTS,
         }
         self.params = dict(defaults[profile])
         if params:
             self.params.update(params)
+        self._entry_fill_at = entry_fill_at
+        self._entry_signal_dates = entry_signal_dates or set()
         self._frames = (
             dict(prepared_frames)
             if prepared_frames is not None
             else prepare_zg_exit_frames(bars)
         )
+        self._dates_by_code = {
+            code: frame["trade_date"].tolist()
+            for code, frame in self._frames.items()
+        }
         self._position_state: dict[str, _PositionState] = {}
         self._brick_signals = (
             (
@@ -231,7 +336,12 @@ class ZGExitRules:
                 if prepared_brick_signals is not None
                 else self._build_brick_signals(signal_frame)
             )
-            if profile in {"zg_brick_v1", "zg_brick_ultrashort_v2"}
+            if profile
+            in {
+                "zg_brick_v1",
+                "zg_brick_ultrashort_v2",
+                "zg_brick_3221_ultrashort_v1",
+            }
             else pd.DataFrame()
         )
 
@@ -256,15 +366,34 @@ class ZGExitRules:
         frame = self._frames.get(ts_code)
         if frame is None or frame.empty or position.last_buy_date is None:
             return None
-        matches = frame.index[frame["trade_date"] == trade_date]
-        if len(matches) == 0:
+        index = self._index_for(ts_code, trade_date)
+        if index is None:
             return None
-        index = int(matches[-1])
+        entry_index = self._index_for(ts_code, position.last_buy_date)
+        if entry_index is None:
+            entry_index = 0
         state = self._state_for(
-            ts_code, position, float(bar[self._economic_close_field])
+            ts_code,
+            position,
+            float(bar[self._economic_close_field]),
+            entry_index,
         )
         close = float(bar[self._economic_close_field])
         state.peak = max(state.peak, close)
+
+        if self.profile in {"zg_3221_v1", "zg_brick_3221_ultrashort_v1"}:
+            action = self._full_exit_3221(
+                ts_code, frame, index, position, state
+            )
+            if action is not None:
+                return action
+            if self.profile == "zg_brick_3221_ultrashort_v1":
+                action = self._brick_ultrashort_v2(
+                    ts_code, trade_date, frame, index, position
+                )
+                if action is not None:
+                    return action
+            return self._take_profit_3221(frame, index, position, state)
 
         if self.profile in {"zg_standard_v2", "zg_brick_ultrashort_v2"}:
             action = self._hard_risk_v2(frame, index, position, state)
@@ -290,6 +419,205 @@ class ZGExitRules:
             if action is not None:
                 return action
         return self._flight_exit(frame, index, position, state)
+
+    def _full_exit_3221(
+        self,
+        ts_code: str,
+        frame: pd.DataFrame,
+        index: int,
+        position: Position,
+        state: _PositionState,
+    ) -> ExitAction | None:
+        close = float(frame.at[index, self._economic_close_field])
+        if bool(frame.at[index, "is_st_approx"]):
+            return ExitAction("st_approx")
+
+        entry_index = state.entry_index
+        if bool(self.params["hard_stop_enabled"]):
+            signal_index = self._entry_signal_index(ts_code, frame, entry_index)
+            signal_low = float(frame.at[signal_index, self._economic_low_field])
+            stop_price = signal_low * (
+                1.0 - float(self.params["signal_stop_buffer_pct"])
+            )
+            if close < stop_price:
+                return ExitAction("signal_candle_stop")
+
+        if int(frame.at[index, "__yellow_below_streak"]) >= int(
+            self.params["yellow_break_days"]
+        ):
+            return ExitAction("yellow_line_break")
+
+        if self._crosses_below_white(frame, index, entry_index, state):
+            return ExitAction("white_line_break")
+
+        average_cost = float(position.average_cost)
+        if average_cost > 0:
+            state.had_profit = state.had_profit or state.peak > average_cost
+            if state.had_profit and close <= average_cost:
+                return ExitAction("profit_back_to_cost")
+
+        if bool(self.params["didi_enabled"]) and bool(
+            frame.at[index, "__didi_stop"]
+        ):
+            return ExitAction("didi_stop")
+
+        if self._is_volume_bearish_s1_fast(
+            frame, index,
+            decline_pct=float(self.params["s1_decline_pct"]),
+            volume_ratio=float(self.params["s1_volume_ratio"]),
+        ):
+            return ExitAction("s1_volume_bearish")
+        if self._is_high_volume_doji_fast(
+            frame, index,
+            lookback=int(self.params["s1_high_lookback"]),
+            body_pct=float(self.params["s1_doji_body_pct"]),
+            volume_ratio=float(self.params["s1_volume_ratio"]),
+        ):
+            return ExitAction("s1_high_volume_doji")
+
+        holding_days = index - entry_index + 1
+        runup = state.peak / max(average_cost, 1e-9) - 1.0
+        if (
+            holding_days >= int(self.params["escape_max_days"])
+            and runup < float(self.params["escape_min_runup_pct"])
+        ):
+            return ExitAction("failed_to_escape_cost")
+        return None
+
+    def _entry_signal_index(
+        self, ts_code: str, frame: pd.DataFrame, entry_index: int
+    ) -> int:
+        if self._entry_fill_at == "same_close":
+            return entry_index
+        if self._entry_fill_at == "same_close_with_limit_fallback":
+            previous_index = max(entry_index - 1, 0)
+            previous_date = frame.at[previous_index, "trade_date"]
+            previous_key = (ts_code, previous_date)
+            previous_was_limit_signal = bool(
+                previous_key in self._entry_signal_dates
+                and float(frame.at[previous_index, "close"])
+                >= float(frame.at[previous_index, "up_limit"]) * (1.0 - 1e-9)
+            )
+            return previous_index if previous_was_limit_signal else entry_index
+        return max(entry_index - 1, 0)
+
+    def _crosses_below_white(
+        self,
+        frame: pd.DataFrame,
+        index: int,
+        entry_index: int,
+        state: _PositionState,
+    ) -> bool:
+        current_close = float(frame.at[index, self._economic_close_field])
+        current_white = float(frame.at[index, "__white"])
+        if index > entry_index:
+            previous_close = float(frame.at[index - 1, self._economic_close_field])
+            previous_white = float(frame.at[index - 1, "__white"])
+            if previous_close >= previous_white:
+                state.stood_above_white = True
+            if (
+                state.stood_above_white
+                and previous_close >= previous_white
+                and current_close < current_white
+            ):
+                return True
+        if current_close >= current_white:
+            state.stood_above_white = True
+        return False
+
+    def _take_profit_3221(
+        self,
+        frame: pd.DataFrame,
+        index: int,
+        position: Position,
+        state: _PositionState,
+    ) -> ExitAction | None:
+        average_cost = float(position.average_cost)
+        if average_cost <= 0:
+            return None
+        close = float(frame.at[index, self._economic_close_field])
+        gain = close / average_cost - 1.0
+        targets = tuple(float(value) for value in self.params["take_profit_returns"])
+        cumulative = (0.0,) + tuple(
+            float(value) for value in self.params["take_profit_cumulative_sold"]
+        )
+        target_stage = state.take_profit_stage
+        for stage, target in enumerate(targets, 1):
+            if gain + 1e-9 >= target:
+                target_stage = stage
+        if target_stage <= state.take_profit_stage:
+            return None
+
+        previous_sold = cumulative[state.take_profit_stage]
+        target_sold = cumulative[target_stage]
+        fraction = (target_sold - previous_sold) / (1.0 - previous_sold)
+        state.take_profit_stage = target_stage
+        return ExitAction(f"take_profit_3221_stage_{target_stage}", fraction)
+
+    def _index_for(self, ts_code: str, trade_date: date) -> int | None:
+        dates = self._dates_by_code.get(ts_code)
+        if not dates:
+            return None
+        index = bisect_left(dates, trade_date)
+        if index >= len(dates) or dates[index] != trade_date:
+            return None
+        return index
+
+    @staticmethod
+    def _is_volume_bearish_s1_fast(
+        frame: pd.DataFrame,
+        index: int,
+        *,
+        decline_pct: float,
+        volume_ratio: float,
+    ) -> bool:
+        if index < 5:
+            return False
+        pre_close = float(frame.at[index, "pre_close"])
+        prior_average = float(frame.at[index, "__prior_volume_5"])
+        close = float(frame.at[index, "close"])
+        decline = (pre_close - close) / max(pre_close, 1e-9) * 100.0
+        return bool(
+            decline + 1e-9 >= abs(decline_pct)
+            and close < float(frame.at[index, "open"])
+            and prior_average > 0
+            and float(frame.at[index, "volume_shares"]) + 1e-9
+            >= prior_average * volume_ratio
+        )
+
+    @staticmethod
+    def _is_high_volume_doji_fast(
+        frame: pd.DataFrame,
+        index: int,
+        *,
+        lookback: int,
+        body_pct: float,
+        volume_ratio: float,
+    ) -> bool:
+        if index < max(lookback - 1, 5):
+            return False
+        if lookback != 20:
+            return is_high_volume_doji(
+                frame,
+                index,
+                lookback=lookback,
+                body_pct=body_pct,
+                volume_ratio=volume_ratio,
+            )
+        open_price = float(frame.at[index, "open"])
+        if open_price <= 0:
+            return False
+        close = float(frame.at[index, "close"])
+        prior_average = float(frame.at[index, "__prior_volume_5"])
+        rolling_high = float(frame.at[index, "__rolling_high_20"])
+        candle_body_pct = abs(close / open_price - 1.0) * 100.0
+        return bool(
+            float(frame.at[index, "high"]) + 1e-9 >= rolling_high
+            and candle_body_pct <= body_pct + 1e-9
+            and prior_average > 0
+            and float(frame.at[index, "volume_shares"]) + 1e-9
+            >= prior_average * volume_ratio
+        )
 
     def _hard_risk_v2(
         self,
@@ -397,10 +725,20 @@ class ZGExitRules:
             return ExitAction("brick_turns_green")
         return None
 
-    def _state_for(self, ts_code: str, position: Position, close: float) -> _PositionState:
+    def _state_for(
+        self,
+        ts_code: str,
+        position: Position,
+        close: float,
+        entry_index: int,
+    ) -> _PositionState:
         state = self._position_state.get(ts_code)
         if state is None or state.entry_date != position.last_buy_date:
-            state = _PositionState(entry_date=position.last_buy_date, peak=close)
+            state = _PositionState(
+                entry_date=position.last_buy_date,
+                entry_index=entry_index,
+                peak=close,
+            )
             self._position_state[ts_code] = state
         return state
 

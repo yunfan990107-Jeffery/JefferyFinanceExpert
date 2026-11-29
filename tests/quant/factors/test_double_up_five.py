@@ -10,7 +10,7 @@ from tests.quant.factors.conftest import make_bars, random_walk_bars
 
 
 def _compute(bars, params=None):
-    return compute_factor_by_ref("price_volume.double_up_five", bars, params)
+    return compute_factor_by_ref("price_volume.double_up_five.v1", bars, params)
 
 
 def _bars_with(closes, volumes):
@@ -18,6 +18,27 @@ def _bars_with(closes, volumes):
 
 
 class TestHitSemantics:
+    def test_rolling_state_never_leaks_between_stocks(self):
+        first = make_bars(
+            [8.0] * 5 + [10.0, 10.0],
+            [100.0] * 5 + [300.0, 300.0],
+            ts_code="600000.SH",
+        )
+        second = make_bars(
+            [20.0, 20.0, 20.0],
+            [1_000.0, 1_000.0, 1_000.0],
+            ts_code="000001.SZ",
+        )
+        bars = pd.concat([first, second], ignore_index=True)
+
+        result = _compute(bars)
+        second_rows = result.loc[result["ts_code"] == "000001.SZ"]
+
+        assert second_rows["close_above_ma5"].isna().all()
+        assert second_rows["crossed_ma5_within_5d"].isna().all()
+        assert second_rows["days_since_cross"].isna().all()
+        assert second_rows["hit"].isna().all()
+
     def test_hit_requires_all_three_conditions(self):
         # 收盘价在 10 附近横盘 6 日后于第 6 日（索引 5）上穿 MA5：
         # ma5[5] = (8+8+8+8+9)/5 = 8.2，close=10 上穿且站稳；当日量 300 > 5 日均量。
@@ -82,7 +103,7 @@ class TestColumns:
     def test_declared_columns_present(self):
         from core.quant.factors import resolve
 
-        definition = resolve("price_volume.double_up_five")
+        definition = resolve("price_volume.double_up_five.v1")
         bars = random_walk_bars(4, 60)
         result = _compute(bars)
         assert list(result.columns[2:]) == [c.name for c in definition.output_columns]

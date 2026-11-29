@@ -1,0 +1,12 @@
+import { apiRequest } from '../../api';
+const base = '/api/strategy-platform';
+const post = (path, body) => apiRequest(base + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+export const listStrategies = () => apiRequest(base + '/strategies');
+export const getPlatformData = () => apiRequest(base + '/data-status');
+export const listJobs = () => apiRequest(base + '/jobs');
+export const getPaper = () => apiRequest(base + '/paper');
+export const submitJob = body => post('/jobs', body);
+export const getJob = id => apiRequest(`${base}/jobs/${id}`);
+export const getJobResult = id => apiRequest(`${base}/jobs/${id}/result`);
+export const forkStrategy = (id, body) => post(`/strategies/${id}/experiments`, body);
+export const getCandidateChart = (id, code) => apiRequest(`${base}/jobs/${id}/chart/${code}`);

@@ -103,6 +103,8 @@ class TestStrategySpec:
             "zg_brick_v1",
             "zg_standard_v2",
             "zg_brick_ultrashort_v2",
+            "zg_3221_v1",
+            "zg_brick_3221_ultrashort_v1",
         ],
     )
     def test_zg_exit_profiles_are_supported(self, profile):
@@ -134,6 +136,38 @@ class TestStrategySpec:
         )
         with pytest.raises(ValidationError):
             ExecutionSpec.model_validate({"fill_at": "intraday_vwap"})
+
+    def test_execution_can_override_entry_and_exit_timing(self):
+        execution = ExecutionSpec.model_validate(
+            {
+                "fill_at": "next_open",
+                "entry_fill_at": "same_close_with_limit_fallback",
+                "exit_fill_at": "next_open",
+            }
+        )
+
+        assert (
+            execution.effective_entry_fill_at
+            == "same_close_with_limit_fallback"
+        )
+        assert execution.effective_exit_fill_at == "next_open"
+
+    def test_legacy_fill_at_still_controls_both_sides(self):
+        execution = ExecutionSpec.model_validate({"fill_at": "same_close"})
+
+        assert execution.effective_entry_fill_at == "same_close"
+        assert execution.effective_exit_fill_at == "same_close"
+
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("entry_fill_at", "intraday_vwap"),
+            ("exit_fill_at", "same_close_with_limit_fallback"),
+        ],
+    )
+    def test_independent_execution_values_are_validated(self, field, value):
+        with pytest.raises(ValidationError):
+            ExecutionSpec.model_validate({field: value})
 
     def test_portfolio_bounds(self):
         with pytest.raises(ValidationError):

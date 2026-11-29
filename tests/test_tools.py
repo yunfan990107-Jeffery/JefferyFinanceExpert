@@ -40,3 +40,20 @@ def test_calc_indicators_normal():
     for key in ("ma5", "ma20", "macd_dif", "kdj_k", "kdj_j", "latest_close"):
         assert key in out
     assert out["ma5"] is not None
+
+
+def test_registered_indicator_tool_matches_research_on_a_price_reversal():
+    import pandas as pd
+    import pytest
+    from core.zg_indicators import calc_kdj, calc_macd
+
+    closes = [100 + i for i in range(30)] + [126, 122, 118, 116]
+    bars = pd.DataFrame({"close": closes, "high": [c + 2 for c in closes],
+                         "low": [c - 2 for c in closes]})
+    quote = tools.TOOL_REGISTRY["calc_indicators"](bars.to_dict("records"))
+    kdj = calc_kdj(bars.high, bars.low, bars.close).iloc[-1]
+    macd = calc_macd(bars.close).iloc[-1]
+    for field, expected in (("kdj_k", kdj.K), ("kdj_d", kdj.D), ("kdj_j", kdj.J),
+                            ("macd_dif", macd.DIF), ("macd_dea", macd.DEA),
+                            ("macd_bar", macd.MACD)):
+        assert quote[field] == pytest.approx(expected, abs=1e-6)

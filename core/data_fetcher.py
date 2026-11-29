@@ -240,6 +240,50 @@ def get_kline(code: str, days: int = 300) -> list[dict]:
     return get_kline_with_source(code, days)["data"]
 
 
+def get_long_stock_kline(code: str, calendar_days: int) -> list[dict]:
+    """Use the local raw stock history for higher-period charts when available."""
+    from duckdb import Error
+    from core.quant.config import DEFAULT_DB_PATH
+    from core.quant.data.repository import QuantRepository
+
+    if len(code) == 6 and code.isdigit() and DEFAULT_DB_PATH.is_file():
+        exchange = "SH" if code.startswith("6") else "SZ" if code.startswith(("0", "3")) else "BJ"
+        end = date.today()
+        try:
+            repository = QuantRepository(DEFAULT_DB_PATH, read_only=True)
+            try:
+                bars = repository.load_raw_stock_bars(f"{code}.{exchange}", end, calendar_days)
+            finally:
+                repository.close()
+        except Error as exc:
+            logger.warning("Long K-line cache unavailable for %s: %s", code, type(exc).__name__)
+        else:
+            quotes = bars[["trade_date", "open", "high", "low", "close", "vol"]].dropna()
+            quotes = quotes.loc[quotes.trade_date >= pd.Timestamp(end - timedelta(days=calendar_days))]
+            if not quotes.empty:
+                return quotes.assign(trade_date=quotes.trade_date.dt.strftime("%Y-%m-%d")).rename(
+                    columns={"trade_date": "date", "vol": "volume"}
+                ).sort_values("date").to_dict("records")
+    return get_kline(code, days=calendar_days)
+
+
+def aggregate_kline(rows: list[dict], period: str) -> list[dict]:
+    """Group OHLCV by exchange-local date. The last bar can be in progress."""
+    freq = {"week": "W-FRI", "month": "M"}[period]
+    if not rows:
+        return []
+    bars = pd.DataFrame(rows).sort_values("date")
+    groups = pd.DatetimeIndex(bars["date"]).to_period(freq)
+    return bars.groupby(groups).agg(
+        date=("date", "last"),
+        open=("open", "first"),
+        high=("high", "max"),
+        low=("low", "min"),
+        close=("close", "last"),
+        volume=("volume", "sum"),
+    ).to_dict("records")
+
+
 def _kline_row_to_dict(row) -> dict:
     return {
         "date": row["date"], "open": row["open"], "high": row["high"],

@@ -5,11 +5,12 @@
 
 > **远程仓库**: https://github.com/yunfan990107-Jeffery/JefferyFinanceExpert
 > 克隆: `git clone https://github.com/yunfan990107-Jeffery/JefferyFinanceExpert.git`
-> 新 agent 如何上手见 [`docs/AI_CONTEXT.md`](docs/AI_CONTEXT.md)（**新 AI 先读这个！**），老版见 [`docs/ONBOARDING.md`](docs/ONBOARDING.md)。
+> 新 AI 从[仓库工作约定](AGENTS.md)进入。写代码、取数或跑回测前，查[项目架构与保存规范](docs/项目架构与保存规范.md)了解应复用的模块和文件落点。
 
 ## 文档索引（开发 agent 必读，按此顺序）
 | 文件 | 作用 |
 |---|---|
+| [项目架构与保存规范](docs/项目架构与保存规范.md) | 代码与数据地图、可复用入口、回测复现和文件保留 |
 | [`docs/AI_CONTEXT.md`](docs/AI_CONTEXT.md) | **新 AI 上下文速览**（当前状态+架构+已知问题+红线） |
 | [`CHANGELOG.md`](CHANGELOG.md) | 面向 AI 的详细变更日志 |
 | [`docs/DEVLOG.md`](docs/DEVLOG.md) | 人类可读开发日志 |
@@ -19,10 +20,10 @@
 > 飞书镜像（人类档案）：架构主文档「V0.2.1 人类易读版」、「需求文档集(PRD)」、「开发文档集」（含以上各手册镜像）。代码与文档以本仓库为准。
 
 ## 平台分工
-- **飞书** = 云端数据库/系统记录源（判断、持仓、决策、研究、复盘）
-- **Git** = 纯代码库（本仓库），不放数据
+- **飞书**承载已接入的协作记录。长期投资页使用本机独立账本，每日推荐也有独立发布库。
+- **Git**保存代码、非私密文档与轻量复现材料。个人账本、原始数据和大明细在本机管理。
 - **WebUI** = Vite 构建的 React 18 模块化 SPA + FastAPI 薄接口层
-- **本地数据** = K 线等可再生数据放 `data/`（不入 Git），通过 `scripts/build_*.py` 生成
+- **本地数据**集中在 `data/`，其中既有可重建行情，也有业务账本和冻结研究输入。各库的读写入口与保留方式见上方规范。
 
 ## 技术栈
 Python 3.13+ · FastAPI · Pydantic 2 · React 18 · Vite 5 · Lightweight Charts · DeepSeek V4 Flash · pandas · SQLite
@@ -51,7 +52,9 @@ agents/     AI 角色提示词（quality_review.md）
 templates/  研究/风险/决策模板
 docs/       开发约定 + 任务卡(tasks/)
 tests/      单元测试
-data/       本地 K 线、概念板块、持仓和研报数据库（gitignore）
+data/       业务账本、行情、量化库、输入快照及运行产物（gitignore）
+research/   量化策略回测及个股、市场专题证据
+投资管理与规划/  个人策略、研究索引与执行记录
 scripts/    建库与日更脚本
 ```
 

@@ -69,9 +69,12 @@ def test_protocol_exists() -> None:
         "daily",
         "adj_factor",
         "daily_basic",
+        "moneyflow",
         "stock_limits",
         "suspensions",
         "index_daily",
+        "industry_classify",
+        "industry_members",
     ):
         assert callable(getattr(MarketDataProvider, method_name))
 
@@ -100,9 +103,17 @@ def test_each_method_calls_expected_endpoint_and_params() -> None:
     provider.daily(date(2026, 1, 6))
     provider.adj_factor(date(2026, 1, 6))
     provider.daily_basic(date(2026, 1, 6))
+    provider.daily_valuation(date(2026, 1, 6))
+    provider.moneyflow(date(2026, 1, 6))
+    provider.financial_indicators(
+        "600000.SH", date(2016, 1, 1), date(2026, 8, 27)
+    )
+    provider.forecasts("600000.SH", date(2016, 1, 1), date(2026, 8, 27))
     provider.stock_limits(date(2026, 1, 6))
     provider.suspensions(date(2026, 1, 6))
     provider.index_daily("000300.SH", date(2026, 1, 5), date(2026, 1, 16))
+    provider.industry_classify()
+    provider.industry_members("801010.SI")
 
     calls = dict(client.calls)
 
@@ -137,9 +148,32 @@ def test_each_method_calls_expected_endpoint_and_params() -> None:
     assert calls["adj_factor"]["trade_date"] == "20260106"
     assert "adj_factor" in calls["adj_factor"]["fields"]
 
-    assert calls["daily_basic"]["trade_date"] == "20260106"
-    assert "volume_ratio" in calls["daily_basic"]["fields"]
-    assert "limit_status" in calls["daily_basic"]["fields"]
+    daily_basic_calls = [kwargs for name, kwargs in client.calls if name == "daily_basic"]
+    assert daily_basic_calls[0]["trade_date"] == "20260106"
+    assert "volume_ratio" in daily_basic_calls[0]["fields"]
+    assert "limit_status" in daily_basic_calls[0]["fields"]
+    assert daily_basic_calls[1]["trade_date"] == "20260106"
+    assert "pe_ttm" in daily_basic_calls[1]["fields"]
+    assert "dv_ttm" in daily_basic_calls[1]["fields"]
+
+    assert calls["moneyflow"]["trade_date"] == "20260106"
+    assert "buy_elg_amount" in calls["moneyflow"]["fields"]
+    assert "sell_sm_amount" in calls["moneyflow"]["fields"]
+
+    fina_calls = [kwargs for name, kwargs in client.calls if name == "fina_indicator"]
+    assert len(fina_calls) == 2
+    assert fina_calls[0]["ts_code"] == "600000.SH"
+    assert fina_calls[0]["start_date"] == "20160101"
+    assert fina_calls[-1]["end_date"] == "20260827"
+    assert "roe_yearly" in fina_calls[0]["fields"]
+    assert "q_netprofit_yoy" in fina_calls[0]["fields"]
+
+    forecast_call = calls["forecast"]
+    assert forecast_call["ts_code"] == "600000.SH"
+    assert forecast_call["start_date"] == "20160101"
+    assert forecast_call["end_date"] == "20260827"
+    assert "p_change_min" in forecast_call["fields"]
+    assert "first_ann_date" in forecast_call["fields"]
 
     assert calls["stk_limit"]["trade_date"] == "20260106"
     assert "up_limit" in calls["stk_limit"]["fields"]
@@ -151,6 +185,83 @@ def test_each_method_calls_expected_endpoint_and_params() -> None:
     assert calls["index_daily"]["ts_code"] == "000300.SH"
     assert calls["index_daily"]["start_date"] == "20260105"
     assert calls["index_daily"]["end_date"] == "20260116"
+    assert calls["index_classify"]["src"] == "SW2021"
+    assert calls["index_member_all"]["l1_code"] == "801010.SI"
+
+
+def test_financial_indicators_prefer_original_row_for_same_announcement() -> None:
+    client = FakeTushareClient()
+    client.configure_frames(
+        "fina_indicator",
+        pd.DataFrame(
+            [
+                {
+                    "ts_code": "600000.SH",
+                    "ann_date": "20240430",
+                    "end_date": "20240331",
+                    "update_flag": "1",
+                    "roe_yearly": 9.9,
+                },
+                {
+                    "ts_code": "600000.SH",
+                    "ann_date": "20240430",
+                    "end_date": "20240331",
+                    "update_flag": "0",
+                    "roe_yearly": 8.8,
+                },
+            ]
+        ),
+    )
+    provider = make_provider(client)
+
+    frame = provider.financial_indicators(
+        "600000.SH", date(2024, 1, 1), date(2024, 12, 31)
+    )
+
+    assert len(frame) == 1
+    assert frame.loc[0, "update_flag"] == "0"
+    assert frame.loc[0, "roe_yearly"] == 8.8
+
+
+def test_industry_members_normalize_l1_payload() -> None:
+    client = FakeTushareClient()
+    client.configure_frames(
+        "index_member_all",
+        pd.DataFrame(
+            [
+                {
+                    "l1_code": "801010.SI",
+                    "l1_name": "农林牧渔",
+                    "ts_code": "600000.SH",
+                    "in_date": "20200102",
+                    "out_date": "",
+                    "is_new": "Y",
+                }
+            ]
+        ),
+    )
+    provider = make_provider(client)
+
+    frame = provider.industry_members("801010.SI", level="L1", is_new="N")
+
+    assert frame.loc[0, "index_code"] == "801010.SI"
+    assert frame.loc[0, "in_date"] == date(2020, 1, 2)
+    assert frame.loc[0, "out_date"] is None
+    assert client.calls[-1][1]["is_new"] == "N"
+    assert list(frame.columns) == [
+        "index_code",
+        "ts_code",
+        "in_date",
+        "out_date",
+        "is_new",
+    ]
+
+
+def test_industry_members_rejects_unknown_level() -> None:
+    provider = make_provider(FakeTushareClient())
+
+    with pytest.raises(QuantError, match="industry level"):
+        provider.industry_members("801010.SI", level="L4")
 
 
 def test_date_columns_are_converted_to_date_type() -> None:

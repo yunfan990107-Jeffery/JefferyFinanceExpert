@@ -1,64 +1,25 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import QuantLineChart from '../../components/quant/QuantLineChart';
 import QuantPageHeader from '../../components/quant/QuantPageHeader';
-import { PREVIEW_COMPARISON, PREVIEW_EQUITY, QUANT_STRATEGIES } from './quantData';
+import { fixed, percent, normalizedEquity, JobHistory, JobStatus, PlatformStatus, usePlatform, usePlatformJob } from '../../components/quant/PlatformShared';
+import { submitJob } from './platformApi';
 import './quant.css';
 
-const COLORS = ['#2563eb', '#7c3aed', '#0f9f76', '#e58a16'];
-
+const COLORS=['#2563eb','#7c3aed','#087f5b','#e58a16'];
 export default function QuantStockCompare() {
-  const [code, setCode] = useState('600519.SH');
-  const [selected, setSelected] = useState(() => new Set(QUANT_STRATEGIES.map(item => item.id)));
-  const [hasPreview, setHasPreview] = useState(false);
-
-  const comparison = PREVIEW_COMPARISON.filter(item => selected.has(item.id));
-  const chartSeries = useMemo(() => comparison.map((item, index) => ({
-    name: item.name,
-    color: COLORS[index % COLORS.length],
-    values: PREVIEW_EQUITY.strategy.map((value, point) => 100 + (value - 100) * (0.55 + item.return / 70) + Math.sin(point * (index + 1)) * 1.5),
-  })), [comparison]);
-  const best = [...comparison].sort((a, b) => b.stability - a.stability)[0];
-
-  const toggleStrategy = id => setSelected(current => {
-    const next = new Set(current);
-    if (next.has(id)) next.delete(id); else next.add(id);
-    return next;
-  });
-
-  return (
-    <div className="quant-page">
-      <QuantPageHeader eyebrow="SINGLE STOCK LAB" title="单股多策略对比" description="研究一只股票的历史股性，比较不同操作模式的样本外收益、回撤和稳定程度。" />
-      <div className="quant-preview-notice"><span>界面框架</span>当前展示为交互预览；真实单股寻优结果将在数据和首轮回测通过后接入。</div>
-
-      <section className="quant-stock-query card">
-        <div className="quant-stock-query-main"><label htmlFor="quant-stock-code">股票代码</label><input id="quant-stock-code" value={code} onChange={event => setCode(event.target.value.toUpperCase())} placeholder="例如 600519.SH" /></div>
-        <div className="quant-date-range"><label><span>开始日期</span><input type="date" defaultValue="2018-01-01" /></label><label><span>结束日期</span><input type="date" defaultValue="2025-12-31" /></label></div>
-        <button className="quant-primary-button" type="button" disabled={!selected.size || !code.trim()} onClick={() => setHasPreview(true)}>加载对比示例</button>
-      </section>
-
-      <section className="quant-strategy-toggle-row">
-        {QUANT_STRATEGIES.map((strategy, index) => <button type="button" key={strategy.id} className={selected.has(strategy.id) ? 'is-active' : ''} onClick={() => toggleStrategy(strategy.id)}><i style={{ background: COLORS[index] }} />{strategy.short}<span>{selected.has(strategy.id) ? '已选' : '未选'}</span></button>)}
-      </section>
-
-      {!hasPreview ? (
-        <div className="quant-empty-state card"><div className="quant-empty-icon">⌁</div><h3>选择股票并开始比较</h3><p>系统不会只按历史胜率推荐策略，还会检查样本量、样本外表现和参数稳定性。</p></div>
-      ) : (
-        <>
-          <section className="quant-card card">
-            <div className="quant-section-heading"><div><span>OUT-OF-SAMPLE COMPARISON</span><h3>{code} · 策略净值对比</h3></div><span className="quant-sample-badge">示例数据</span></div>
-            <QuantLineChart series={chartSeries} />
-          </section>
-
-          <section className="quant-card card">
-            <div className="quant-section-heading"><div><span>ROBUSTNESS TABLE</span><h3>策略表现</h3></div><small>稳定性优先，不以单一胜率排序</small></div>
-            <div className="quant-stock-table-wrap"><table className="quant-stock-table quant-compare-table"><thead><tr><th>策略</th><th>样本外收益</th><th>最大回撤</th><th>胜率</th><th>盈亏比</th><th>交易次数</th><th>稳定性</th><th>结论</th></tr></thead><tbody>
-              {comparison.map(item => <tr key={item.id}><td><strong>{item.name}</strong><small>{item.id}</small></td><td className="is-up">+{item.return.toFixed(1)}%</td><td className="is-down">{item.drawdown.toFixed(1)}%</td><td>{item.winRate.toFixed(1)}%</td><td>{item.profitFactor.toFixed(2)}</td><td>{item.trades}</td><td><div className="quant-stability"><i style={{ width: `${item.stability}%` }} /><span>{item.stability}</span></div></td><td><span className={item.id === best?.id ? 'quant-best-badge' : 'quant-neutral-badge'}>{item.id === best?.id ? '稳健候选' : '继续观察'}</span></td></tr>)}
-            </tbody></table></div>
-          </section>
-
-          {best && <section className="quant-evidence-card"><div><span>当前证据</span><h3>{best.name}的跨窗口稳定性相对更好</h3><p>这是页面布局示例。真实系统只有在交易次数和样本外窗口满足门槛时，才会输出“稳健候选”；否则显示“证据不足”。</p></div><dl><div><dt>稳定性</dt><dd>{best.stability}/100</dd></div><div><dt>样本交易</dt><dd>{best.trades} 次</dd></div><div><dt>最大回撤</dt><dd>{best.drawdown.toFixed(1)}%</dd></div></dl></section>}
-        </>
-      )}
-    </div>
-  );
+  const catalog=usePlatform(),job=usePlatformJob();
+  const [stock,setStock]=useState('600000.SH'),[start,setStart]=useState('2021-01-04'),[end,setEnd]=useState('');
+  const [selected,setSelected]=useState(['strategy-one-d23','strategy-one-ma']);
+  useEffect(() => {if(!end && catalog.data?.latest_date) setEnd(catalog.data.latest_date);},[catalog.data?.latest_date]);
+  const run=async () => {job.setError('');try {job.select(await submitJob({kind:'compare',strategy_ids:selected,start,end,stock}));} catch(e) {job.setError(e.message);}};
+  const reports=job.result?.reports || [];
+  return <div className="quant-page">
+    <QuantPageHeader eyebrow="SINGLE STOCK LAB" title="单股多策略对比" description="比较同一股票在不同规则下的交易路径，完整保留策略版本和成交假设。" />
+    <PlatformStatus data={catalog.data} error={catalog.error} />
+    <div className="quant-preview-notice"><span>研究口径</span>策略一先计算全市场环境和排名，再只允许该股票开仓；这不是策略一的组合收益，也不是样本外证据。</div>
+    <section className="quant-stock-query card"><label>股票代码<input aria-label="股票代码" value={stock} onChange={e => setStock(e.target.value.toUpperCase())} /></label><label>开始日期<input type="date" value={start} onChange={e => setStart(e.target.value)} /></label><label>结束日期<input type="date" max={catalog.data?.latest_date} value={end} onChange={e => setEnd(e.target.value)} /></label><button className="quant-primary-button" disabled={job.busy || !selected.length || !end || start>end || catalog.data?.status!=='ready'} onClick={run}>{job.busy?'正在比较…':'运行策略对比'}</button></section>
+    <div className="quant-strategy-toggle-row">{catalog.definitions.map((x,i) => <button type="button" key={x.id} className={selected.includes(x.id)?'is-active':''} onClick={() => setSelected(s => s.includes(x.id)?s.filter(v => v!==x.id):[...s,x.id])}><i style={{background:COLORS[i%4]}} />{x.name}<span>{selected.includes(x.id)?'已选':'未选'}</span></button>)}</div>
+    <JobHistory jobs={catalog.jobs} kind="compare" onSelect={job.select} /><JobStatus job={job.run} error={job.error} />
+    {reports.length ? <><section className="quant-card card"><h3>{job.run.stock} · 独立账户净值（起点100）</h3><QuantLineChart series={reports.map((x,i) => ({name:x.strategy_definition.name,color:COLORS[i%4],values:normalizedEquity(x.equity_curve)}))} /></section><section className="quant-card card"><div className="quant-stock-table-wrap"><table className="quant-stock-table"><thead><tr><th>策略版本</th><th>年化收益</th><th>最大回撤</th><th>闭合交易胜率</th><th>利润因子</th><th>交易次数</th></tr></thead><tbody>{reports.map(x => <tr key={x.strategy_definition.id}><td>{x.strategy_definition.name}</td><td>{percent(x.metrics.annualized_return)}</td><td>{percent(x.metrics.max_drawdown)}</td><td>{percent(x.metrics.win_rate)}</td><td>{fixed(x.metrics.profit_factor)}</td><td>{fixed(x.metrics.trade_count,0)}</td></tr>)}</tbody></table></div><p className="platform-note">样本少时胜率不稳定；不按最高历史收益自动推荐。不同仓位预算下的年化不可直接归因于选股能力。</p></section></> : <div className="quant-empty-state card"><h3>选择版本，运行真实单股比较</h3><p>不再展示布局示例或虚构绩效。</p></div>}
+  </div>;
 }

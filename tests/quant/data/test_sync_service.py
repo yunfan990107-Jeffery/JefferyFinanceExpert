@@ -91,6 +91,99 @@ def _limit_frame(day: date) -> pd.DataFrame:
     )
 
 
+def _moneyflow_frame(day: date) -> pd.DataFrame:
+    rows = []
+    for code in CODES:
+        row = {"ts_code": code, "trade_date": day}
+        for size, value in (("sm", 10.0), ("md", 20.0), ("lg", 30.0), ("elg", 40.0)):
+            row[f"buy_{size}_vol"] = value
+            row[f"buy_{size}_amount"] = value * 2
+            row[f"sell_{size}_vol"] = value / 2
+            row[f"sell_{size}_amount"] = value
+        row["net_mf_vol"] = 50.0
+        row["net_mf_amount"] = 100.0
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def _fina_frame(code: str) -> pd.DataFrame:
+    return pd.DataFrame(
+        [
+            {
+                "ts_code": code,
+                "ann_date": date(2026, 4, 30),
+                "end_date": date(2026, 3, 31),
+                "update_flag": "0",
+                "roe_yearly": 12.0,
+                "q_roe": 3.0,
+                "q_dt_roe": 2.8,
+                "grossprofit_margin": 30.0,
+                "q_gsprofit_margin": 29.0,
+                "debt_to_assets": 45.0,
+                "ocf_to_or": 0.2,
+                "q_ocf_to_sales": 0.18,
+                "q_sales_yoy": 8.0,
+                "q_netprofit_yoy": 10.0,
+                "dt_netprofit_yoy": 9.0,
+            },
+            {
+                "ts_code": code,
+                "ann_date": date(2026, 8, 28),
+                "end_date": date(2026, 6, 30),
+                "update_flag": "0",
+                "roe_yearly": 13.0,
+            },
+        ]
+    )
+
+
+def _valuation_frame(day: date) -> pd.DataFrame:
+    return pd.DataFrame(
+        [
+            {
+                "ts_code": code,
+                "trade_date": day,
+                "pe_ttm": 12.0,
+                "pb": 1.5,
+                "ps_ttm": 2.0,
+                "dv_ttm": 3.0,
+            }
+            for code in CODES
+        ]
+    )
+
+
+def _forecast_frame(code: str) -> pd.DataFrame:
+    return pd.DataFrame(
+        [
+            {
+                "ts_code": code,
+                "ann_date": date(2026, 4, 15),
+                "end_date": date(2026, 3, 31),
+                "forecast_type": "预增",
+                "p_change_min": 30.0,
+                "p_change_max": 50.0,
+                "net_profit_min": 1000.0,
+                "net_profit_max": 1200.0,
+                "last_parent_net": 800.0,
+                "first_ann_date": date(2026, 4, 15),
+            },
+            {
+                "ts_code": code,
+                "ann_date": date(2026, 8, 28),
+                "end_date": date(2026, 6, 30),
+                "forecast_type": "略增",
+                "p_change_min": 5.0,
+                "p_change_max": 10.0,
+                "net_profit_min": 1000.0,
+                "net_profit_max": 1100.0,
+                "last_parent_net": 900.0,
+                "first_ann_date": date(2026, 8, 28),
+            },
+        ]
+    )
+
+
 def _stock_basic_frame() -> pd.DataFrame:
     return pd.DataFrame(
         [
@@ -203,6 +296,32 @@ class FakeProvider:
         self._maybe_fail("daily_basic", trade_date)
         return _basic_frame(trade_date)
 
+    def moneyflow(self, trade_date: date) -> pd.DataFrame:
+        self._record("moneyflow", trade_date)
+        self._maybe_fail("moneyflow", trade_date)
+        return _moneyflow_frame(trade_date)
+
+    def financial_indicators(
+        self, ts_code: str, start: date, end: date
+    ) -> pd.DataFrame:
+        self._record("financial_indicators", ts_code, start, end)
+        error = self.failures.get(("financial_indicators", ts_code))
+        if error is not None:
+            raise error
+        return _fina_frame(ts_code)
+
+    def daily_valuation(self, trade_date: date) -> pd.DataFrame:
+        self._record("daily_valuation", trade_date)
+        self._maybe_fail("daily_valuation", trade_date)
+        return _valuation_frame(trade_date)
+
+    def forecasts(self, ts_code: str, start: date, end: date) -> pd.DataFrame:
+        self._record("forecasts", ts_code, start, end)
+        error = self.failures.get(("forecasts", ts_code))
+        if error is not None:
+            raise error
+        return _forecast_frame(ts_code)
+
     def stock_limits(self, trade_date: date) -> pd.DataFrame:
         self._record("stock_limits", trade_date)
         self._maybe_fail("stock_limits", trade_date)
@@ -231,6 +350,37 @@ class FakeProvider:
             ]
         )
 
+    def industry_classify(self, src: str = "SW2021") -> pd.DataFrame:
+        self._record("industry_classify", src)
+        return pd.DataFrame(
+            [
+                {
+                    "index_code": "801010.SI",
+                    "industry_name": "农林牧渔",
+                    "level": "L1",
+                    "industry_code": "110000",
+                    "parent_code": None,
+                    "src": src,
+                }
+            ]
+        )
+
+    def industry_members(
+        self, index_code: str, level: str = "L1", is_new: str = "Y"
+    ) -> pd.DataFrame:
+        self._record("industry_members", index_code, level, is_new)
+        return pd.DataFrame(
+            [
+                {
+                    "index_code": index_code,
+                    "ts_code": "600000.SH",
+                    "in_date": date(2020, 1, 2) if is_new == "Y" else date(2018, 1, 2),
+                    "out_date": None if is_new == "Y" else date(2019, 12, 31),
+                    "is_new": is_new,
+                }
+            ]
+        )
+
 
 @pytest.fixture()
 def repo(tmp_path) -> QuantRepository:
@@ -251,6 +401,33 @@ def service(provider: FakeProvider, repo: QuantRepository) -> SyncService:
 
 def _raw_count(repo: QuantRepository, table: str) -> int:
     return int(repo.connection.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0])
+
+
+def test_sync_industry_metadata_is_audited_and_idempotent(
+    service: SyncService,
+    provider: FakeProvider,
+    repo: QuantRepository,
+) -> None:
+    service.sync_industry_metadata()
+    service.sync_industry_metadata()
+
+    assert provider.count("industry_classify") == 2
+    assert provider.count("industry_members") == 4
+    assert _raw_count(repo, "raw_industry_classify") == 1
+    assert _raw_count(repo, "raw_industry_member") == 2
+    member_calls = [args for name, args in provider.calls if name == "industry_members"]
+    assert member_calls == [
+        ("801010.SI", "L1", "Y"),
+        ("801010.SI", "L1", "N"),
+        ("801010.SI", "L1", "Y"),
+        ("801010.SI", "L1", "N"),
+    ]
+    endpoints = repo.connection.execute(
+        "SELECT endpoint, status FROM sync_run "
+        "WHERE endpoint IN ('index_classify', 'index_member_all')"
+    ).fetchall()
+    assert len(endpoints) == 4
+    assert all(status == "done" for _, status in endpoints)
 
 
 def test_backfill_calls_endpoints_in_fixed_order(service: SyncService, provider: FakeProvider) -> None:
@@ -280,6 +457,114 @@ def test_backfill_second_run_is_idempotent(
         assert provider.count("daily", day) == 1
     assert _raw_count(repo, "raw_daily") == counts["raw_daily"]
     assert repo.data_version() == DATES[-1].strftime("%Y%m%d")
+
+
+def test_moneyflow_backfill_is_resumable_and_idempotent(
+    service: SyncService, provider: FakeProvider, repo: QuantRepository
+) -> None:
+    repo.upsert_frame("trade_calendar", _calendar_frame(DATES))
+    provider.failures[("moneyflow", DATES[1])] = RuntimeError("temporary failure")
+
+    with pytest.raises(QuantError, match="20260106"):
+        service.sync_moneyflow(DATES[0], DATES[-1])
+    assert _raw_count(repo, "raw_moneyflow") == len(CODES)
+
+    del provider.failures[("moneyflow", DATES[1])]
+    service.sync_moneyflow(DATES[0], DATES[-1])
+    service.sync_moneyflow(DATES[0], DATES[-1])
+
+    assert _raw_count(repo, "raw_moneyflow") == len(DATES) * len(CODES)
+    assert provider.count("moneyflow", DATES[0]) == 1
+    assert provider.count("moneyflow", DATES[1]) == 2
+    assert provider.count("moneyflow", DATES[2]) == 1
+
+
+def test_financial_indicator_sync_is_resumable_point_in_time_and_idempotent(
+    service: SyncService, provider: FakeProvider, repo: QuantRepository
+) -> None:
+    repo.upsert_frame("security_master", service._fetch_stock_basic())
+    failed_code = "600000.SH"
+    provider.failures[("financial_indicators", failed_code)] = RuntimeError(
+        "temporary failure"
+    )
+
+    with pytest.raises(QuantError, match=failed_code):
+        service.sync_financial_indicators(date(2016, 1, 1), date(2026, 8, 27))
+    assert _raw_count(repo, "raw_fina_indicator") == 1
+
+    del provider.failures[("financial_indicators", failed_code)]
+    service.sync_financial_indicators(date(2016, 1, 1), date(2026, 8, 27))
+    service.sync_financial_indicators(date(2016, 1, 1), date(2026, 8, 27))
+
+    rows = repo.connection.execute(
+        "SELECT ts_code, ann_date FROM raw_fina_indicator ORDER BY ts_code"
+    ).fetchall()
+    assert rows == [("000001.SZ", date(2026, 4, 30)), ("600000.SH", date(2026, 4, 30))]
+    fina_calls = [args for name, args in provider.calls if name == "financial_indicators"]
+    assert [args[0] for args in fina_calls].count("000001.SZ") == 1
+    assert [args[0] for args in fina_calls].count(failed_code) == 2
+
+
+def test_financial_announcement_sync_uses_report_period_lookback(
+    service: SyncService, provider: FakeProvider, repo: QuantRepository
+) -> None:
+    repo.upsert_frame("security_master", service._fetch_stock_basic())
+    start, end = date(2026, 8, 28), date(2026, 9, 28)
+
+    service.sync_financial_announcements(start, end)
+    service.sync_financial_announcements(start, end)
+
+    rows = repo.connection.execute(
+        "SELECT ts_code, ann_date, end_date FROM raw_fina_indicator "
+        "ORDER BY ts_code"
+    ).fetchall()
+    assert rows == [
+        ("000001.SZ", date(2026, 8, 28), date(2026, 6, 30)),
+        ("600000.SH", date(2026, 8, 28), date(2026, 6, 30)),
+    ]
+    calls = [args for name, args in provider.calls if name == "financial_indicators"]
+    assert len(calls) == len(CODES)
+    assert all(call[1] < start and call[2] == end for call in calls)
+    assert repo.completed_endpoint_codes("fina_indicator_announcements", start, end) == set(CODES)
+
+
+def test_daily_valuation_sync_is_resumable_and_idempotent(
+    service: SyncService, provider: FakeProvider, repo: QuantRepository
+) -> None:
+    repo.upsert_frame("trade_calendar", _calendar_frame(DATES))
+    provider.failures[("daily_valuation", DATES[1])] = RuntimeError("temporary")
+
+    with pytest.raises(QuantError, match="20260106"):
+        service.sync_daily_valuation(DATES[0], DATES[-1])
+    assert _raw_count(repo, "raw_daily_valuation") == len(CODES)
+
+    del provider.failures[("daily_valuation", DATES[1])]
+    service.sync_daily_valuation(DATES[0], DATES[-1])
+    service.sync_daily_valuation(DATES[0], DATES[-1])
+
+    assert _raw_count(repo, "raw_daily_valuation") == len(DATES) * len(CODES)
+    assert provider.count("daily_valuation", DATES[0]) == 1
+    assert provider.count("daily_valuation", DATES[1]) == 2
+    assert provider.count("daily_valuation", DATES[2]) == 1
+
+
+def test_forecast_sync_is_resumable_filters_future_and_is_idempotent(
+    service: SyncService, provider: FakeProvider, repo: QuantRepository
+) -> None:
+    repo.upsert_frame("security_master", service._fetch_stock_basic())
+    failed_code = "600000.SH"
+    provider.failures[("forecasts", failed_code)] = RuntimeError("temporary")
+
+    with pytest.raises(QuantError, match=failed_code):
+        service.sync_forecasts(date(2016, 1, 1), date(2026, 8, 27))
+    assert _raw_count(repo, "raw_forecast") == 1
+
+    del provider.failures[("forecasts", failed_code)]
+    service.sync_forecasts(date(2016, 1, 1), date(2026, 8, 27))
+    service.sync_forecasts(date(2016, 1, 1), date(2026, 8, 27))
+
+    assert _raw_count(repo, "raw_forecast") == 2
+    assert provider.count("forecasts") == 3
 
 
 def test_mid_partition_failure_does_not_advance_watermark(

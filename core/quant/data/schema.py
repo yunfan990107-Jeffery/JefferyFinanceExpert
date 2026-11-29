@@ -6,7 +6,7 @@ import datetime as dt
 
 import duckdb
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 8
 
 # Tables that accept upserts of provider frames. This is the fixed whitelist
 # used by the repository; callers can never inject arbitrary table names.
@@ -52,6 +52,29 @@ TABLE_COLUMNS: dict[str, tuple[str, ...]] = {
         "circ_mv",
         "limit_status",
     ),
+    "raw_moneyflow": (
+        "ts_code", "trade_date",
+        "buy_sm_vol", "buy_sm_amount", "sell_sm_vol", "sell_sm_amount",
+        "buy_md_vol", "buy_md_amount", "sell_md_vol", "sell_md_amount",
+        "buy_lg_vol", "buy_lg_amount", "sell_lg_vol", "sell_lg_amount",
+        "buy_elg_vol", "buy_elg_amount", "sell_elg_vol", "sell_elg_amount",
+        "net_mf_vol", "net_mf_amount",
+    ),
+    "raw_fina_indicator": (
+        "ts_code", "ann_date", "end_date", "update_flag",
+        "roe_yearly", "q_roe", "q_dt_roe", "grossprofit_margin",
+        "q_gsprofit_margin", "debt_to_assets", "ocf_to_or",
+        "q_ocf_to_sales", "q_sales_yoy", "q_netprofit_yoy",
+        "dt_netprofit_yoy",
+    ),
+    "raw_daily_valuation": (
+        "ts_code", "trade_date", "pe_ttm", "pb", "ps_ttm", "dv_ttm",
+    ),
+    "raw_forecast": (
+        "ts_code", "ann_date", "end_date", "forecast_type",
+        "p_change_min", "p_change_max", "net_profit_min", "net_profit_max",
+        "last_parent_net", "first_ann_date",
+    ),
     "raw_stk_limit": ("ts_code", "trade_date", "pre_close", "up_limit", "down_limit"),
     "raw_suspend": ("ts_code", "trade_date", "suspend_timing", "suspend_type"),
     "raw_namechange": (
@@ -92,6 +115,23 @@ TABLE_COLUMNS: dict[str, tuple[str, ...]] = {
         "pct_chg",
         "vol",
         "amount",
+    ),
+    "raw_industry_classify": (
+        "index_code",
+        "industry_name",
+        "level",
+        "industry_code",
+        "parent_code",
+        "src",
+        "updated_at",
+    ),
+    "raw_industry_member": (
+        "index_code",
+        "ts_code",
+        "in_date",
+        "out_date",
+        "is_new",
+        "updated_at",
     ),
 }
 
@@ -225,6 +265,124 @@ _CREATE_STATEMENTS: tuple[str, ...] = (
         vol DOUBLE,
         amount DOUBLE,
         PRIMARY KEY (ts_code, trade_date)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS raw_moneyflow (
+        ts_code VARCHAR,
+        trade_date DATE,
+        buy_sm_vol DOUBLE,
+        buy_sm_amount DOUBLE,
+        sell_sm_vol DOUBLE,
+        sell_sm_amount DOUBLE,
+        buy_md_vol DOUBLE,
+        buy_md_amount DOUBLE,
+        sell_md_vol DOUBLE,
+        sell_md_amount DOUBLE,
+        buy_lg_vol DOUBLE,
+        buy_lg_amount DOUBLE,
+        sell_lg_vol DOUBLE,
+        sell_lg_amount DOUBLE,
+        buy_elg_vol DOUBLE,
+        buy_elg_amount DOUBLE,
+        sell_elg_vol DOUBLE,
+        sell_elg_amount DOUBLE,
+        net_mf_vol DOUBLE,
+        net_mf_amount DOUBLE,
+        PRIMARY KEY (ts_code, trade_date)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS raw_fina_indicator (
+        ts_code VARCHAR,
+        ann_date DATE,
+        end_date DATE,
+        update_flag VARCHAR,
+        roe_yearly DOUBLE,
+        q_roe DOUBLE,
+        q_dt_roe DOUBLE,
+        grossprofit_margin DOUBLE,
+        q_gsprofit_margin DOUBLE,
+        debt_to_assets DOUBLE,
+        ocf_to_or DOUBLE,
+        q_ocf_to_sales DOUBLE,
+        q_sales_yoy DOUBLE,
+        q_netprofit_yoy DOUBLE,
+        dt_netprofit_yoy DOUBLE,
+        PRIMARY KEY (ts_code, ann_date, end_date)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS raw_daily_valuation (
+        ts_code VARCHAR,
+        trade_date DATE,
+        pe_ttm DOUBLE,
+        pb DOUBLE,
+        ps_ttm DOUBLE,
+        dv_ttm DOUBLE,
+        PRIMARY KEY (ts_code, trade_date)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS raw_forecast (
+        ts_code VARCHAR,
+        ann_date DATE,
+        end_date DATE,
+        forecast_type VARCHAR,
+        p_change_min DOUBLE,
+        p_change_max DOUBLE,
+        net_profit_min DOUBLE,
+        net_profit_max DOUBLE,
+        last_parent_net DOUBLE,
+        first_ann_date DATE,
+        PRIMARY KEY (ts_code, ann_date, end_date, forecast_type)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS raw_industry_classify (
+        index_code VARCHAR PRIMARY KEY,
+        industry_name VARCHAR,
+        level VARCHAR,
+        industry_code VARCHAR,
+        parent_code VARCHAR,
+        src VARCHAR,
+        updated_at TIMESTAMP
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS raw_industry_member (
+        index_code VARCHAR,
+        ts_code VARCHAR,
+        in_date DATE,
+        out_date DATE,
+        is_new VARCHAR,
+        updated_at TIMESTAMP,
+        PRIMARY KEY (index_code, ts_code, in_date)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS market_state_daily (
+        trade_date DATE,
+        universe_id VARCHAR,
+        feature_version VARCHAR,
+        data_signature VARCHAR,
+        member_count INTEGER,
+        payload_json VARCHAR,
+        quality_json VARCHAR,
+        PRIMARY KEY (trade_date, universe_id, feature_version)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS industry_state_daily (
+        trade_date DATE,
+        index_code VARCHAR,
+        universe_id VARCHAR,
+        feature_version VARCHAR,
+        data_signature VARCHAR,
+        member_count INTEGER,
+        payload_json VARCHAR,
+        quality_json VARCHAR,
+        PRIMARY KEY (trade_date, index_code, universe_id, feature_version)
     )
     """,
     """

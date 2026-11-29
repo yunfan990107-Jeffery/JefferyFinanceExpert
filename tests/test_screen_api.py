@@ -68,7 +68,9 @@ def test_screen_previews_isolates_one_stock_data_failure(monkeypatch):
     assert payload["000001"] == {"code": "000001", "error": "指标数据不足"}
 
 
-def test_screen_results_only_include_non_st_main_board_stocks(tmp_path, monkeypatch):
+def test_screen_results_include_all_non_st_main_board_stocks_regardless_of_market_cap(
+    tmp_path, monkeypatch
+):
     db = tmp_path / "screen.sqlite"
     conn = sqlite3.connect(db)
     conn.executescript(
@@ -125,4 +127,5 @@ def test_screen_results_only_include_non_st_main_board_stocks(tmp_path, monkeypa
     assert {item["code"] for item in response.json()["data"]} == {
         "600000",
         "000001",
+        "600999",
     }

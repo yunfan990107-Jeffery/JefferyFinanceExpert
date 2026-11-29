@@ -11,6 +11,11 @@ Commands:
     audit [--start --end]         run quality checks and print issues
     corporate-actions --start --end
                                   sync implemented dividends and stock bonuses
+    moneyflow --start --end       sync daily order-size money-flow data
+    financial-indicators --start --end
+                                  sync announcement-dated financial indicators
+    valuation --start --end       sync daily valuation fields
+    forecasts --start --end       sync point-in-time earnings forecasts
 
 Example:
     python scripts/quant_sync.py backfill --start 20100101 --end 20260828
@@ -118,6 +123,71 @@ def cmd_corporate_actions(args) -> None:
     print(f"corporate actions synced {start} -> {end}")
 
 
+def cmd_moneyflow(args) -> None:
+    service = _service(args.db)
+    start = _parse_date(args.start, DEFAULT_START_DATE)
+    end = _parse_date(args.end, date.today())
+
+    def progress(index: int, total: int, day: date) -> None:
+        if index == 1 or index % 25 == 0 or index == total:
+            print(f"moneyflow {index}/{total} ({day})", flush=True)
+
+    service.sync_moneyflow(start, end, progress=progress)
+    print(f"moneyflow synced {start} -> {end}")
+
+
+def cmd_financial_indicators(args) -> None:
+    service = _service(args.db)
+    start = _parse_date(args.start, DEFAULT_START_DATE)
+    end = _parse_date(args.end, date.today())
+
+    def progress(index: int, total: int, ts_code: str) -> None:
+        if index == 1 or index % 50 == 0 or index == total:
+            print(f"financial indicators {index}/{total} ({ts_code})", flush=True)
+
+    service.sync_financial_indicators(start, end, progress=progress)
+    print(f"financial indicators synced {start} -> {end}")
+
+
+def cmd_financial_announcements(args) -> None:
+    service = _service(args.db)
+    start = _parse_date(args.start, DEFAULT_START_DATE)
+    end = _parse_date(args.end, date.today())
+
+    def progress(index: int, total: int, ts_code: str) -> None:
+        if index == 1 or index % 100 == 0 or index == total:
+            print(f"financial announcements {index}/{total} ({ts_code})", flush=True)
+
+    service.sync_financial_announcements(start, end, progress=progress)
+    print(f"financial announcements synced {start} -> {end}")
+
+
+def cmd_valuation(args) -> None:
+    service = _service(args.db)
+    start = _parse_date(args.start, DEFAULT_START_DATE)
+    end = _parse_date(args.end, date.today())
+
+    def progress(index: int, total: int, day: date) -> None:
+        if index == 1 or index % 25 == 0 or index == total:
+            print(f"valuation {index}/{total} ({day})", flush=True)
+
+    service.sync_daily_valuation(start, end, progress=progress)
+    print(f"valuation synced {start} -> {end}")
+
+
+def cmd_forecasts(args) -> None:
+    service = _service(args.db)
+    start = _parse_date(args.start, DEFAULT_START_DATE)
+    end = _parse_date(args.end, date.today())
+
+    def progress(index: int, total: int, ts_code: str) -> None:
+        if index == 1 or index % 50 == 0 or index == total:
+            print(f"forecasts {index}/{total} ({ts_code})", flush=True)
+
+    service.sync_forecasts(start, end, progress=progress)
+    print(f"forecasts synced {start} -> {end}")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="quant_sync")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -160,6 +230,43 @@ def build_parser() -> argparse.ArgumentParser:
     add_db(p_actions)
     add_range(p_actions)
     p_actions.set_defaults(func=cmd_corporate_actions)
+
+    p_moneyflow = sub.add_parser(
+        "moneyflow", help="sync daily order-size money-flow data"
+    )
+    add_db(p_moneyflow)
+    add_range(p_moneyflow)
+    p_moneyflow.set_defaults(func=cmd_moneyflow)
+
+    p_financial = sub.add_parser(
+        "financial-indicators",
+        help="backfill financial indicators by report-period range",
+    )
+    add_db(p_financial)
+    add_range(p_financial)
+    p_financial.set_defaults(func=cmd_financial_indicators)
+
+    p_announcements = sub.add_parser(
+        "financial-announcements",
+        help="sync new financial announcements (report periods are fetched with lookback)",
+    )
+    add_db(p_announcements)
+    add_range(p_announcements)
+    p_announcements.set_defaults(func=cmd_financial_announcements)
+
+    p_valuation = sub.add_parser(
+        "valuation", help="sync daily valuation ratios"
+    )
+    add_db(p_valuation)
+    add_range(p_valuation)
+    p_valuation.set_defaults(func=cmd_valuation)
+
+    p_forecasts = sub.add_parser(
+        "forecasts", help="sync announcement-dated earnings forecasts"
+    )
+    add_db(p_forecasts)
+    add_range(p_forecasts)
+    p_forecasts.set_defaults(func=cmd_forecasts)
 
     return parser
 

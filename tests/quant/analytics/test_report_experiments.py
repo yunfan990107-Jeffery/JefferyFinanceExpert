@@ -64,6 +64,20 @@ class TestReport:
         assert "费用参数" in markdown
         assert "公司行动范围" in markdown
 
+    def test_mixed_entry_execution_is_recorded_and_disclosed(self):
+        report = _report(
+            entry_fill_at="same_close_with_limit_fallback",
+            exit_fill_at="next_open",
+        )
+
+        execution = report["environment"]["execution"]
+        assert execution["entry_fill_at"] == "same_close_with_limit_fallback"
+        assert execution["exit_fill_at"] == "next_open"
+        assert any(
+            item["id"] == "same_close_entry_model"
+            for item in report["limitations"]
+        )
+
 
 class TestInMemoryExperimentStore:
     def test_full_lifecycle(self):

@@ -25,8 +25,11 @@ from core.quant.factors.registry import (
 from core.quant.factors import (  # noqa: E402,F401
     common,
     double_up_five,
+    double_up_five_v2,
     zg_b1,
     zg_b1_v2,
+    zg_b1_v3,
+    zg_b2,
     zg_brick,
 )
 

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 
 const Icons = {
   dashboard: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>,
@@ -17,7 +17,9 @@ const Icons = {
 
 const NAV_ITEMS = [
   { id: 'dashboard', label: '仪表盘', icon: 'dashboard', section: '概览' },
+  { id: 'long-term-investing', label: '投资总览', icon: 'quantOverview', section: '长期投资策略' },
   { id: 'research', label: '个股分析', icon: 'research', section: '分析' },
+  { id: 'daily-picks', label: '每日推荐', icon: 'quantScreen', section: '分析' },
   { id: 'news', label: '信息总览', icon: 'news', section: '分析' },
   { id: 'record', label: '记判断', icon: 'record', section: '操作' },
   { id: 'review', label: '复盘中心', icon: 'review', section: '操作' },
@@ -28,9 +30,27 @@ const NAV_ITEMS = [
   { id: 'quant-backtest', label: '策略回测', icon: 'quantBacktest', section: '量化交易系统' },
   { id: 'quant-screen', label: '策略选股', icon: 'quantScreen', section: '量化交易系统' },
   { id: 'quant-stock', label: '单股对比', icon: 'quantStock', section: '量化交易系统' },
+  { id: 'paper-holdings', label: '模拟持仓', icon: 'portfolio', section: '量化交易系统' },
 ];
 
 export default function Sidebar({ activePage, onNavigate }) {
+  const [moreOpen,setMoreOpen]=useState(false);
+  const panel=useRef(null),opener=useRef(null);
+  const common=[['dashboard','总览','dashboard'],['daily-picks','推荐','quantScreen'],['portfolio','持仓','portfolio']];
+  useEffect(()=>{
+    if(!moreOpen)return undefined;
+    const previous=document.activeElement,oldOverflow=document.body.style.overflow;
+    document.body.style.overflow='hidden';panel.current?.querySelector('button')?.focus();
+    return()=>{document.body.style.overflow=oldOverflow;previous?.focus();};
+  },[moreOpen]);
+  const navigate=id=>{setMoreOpen(false);onNavigate(id);};
+  const trap=event=>{
+    if(event.key==='Escape'){setMoreOpen(false);return;}
+    if(event.key!=='Tab')return;
+    const buttons=panel.current?.querySelectorAll('button'),first=buttons?.[0],last=buttons?.[buttons.length-1];
+    if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus();}
+    else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus();}
+  };
   const sections = {};
   NAV_ITEMS.forEach(item => {
     if (!sections[item.section]) sections[item.section] = [];
@@ -38,7 +58,7 @@ export default function Sidebar({ activePage, onNavigate }) {
   });
 
   return (
-    <aside className="sidebar">
+    <><aside className="sidebar">
       <div className="sidebar-brand">
         <h1>PrivateFinanceExpert</h1>
         <span>AI 投资分析系统</span>
@@ -49,7 +69,9 @@ export default function Sidebar({ activePage, onNavigate }) {
             <div className="nav-section-label">{section}</div>
             {items.map(item => (
               <div key={item.id}
+                role="button" tabIndex={0} aria-label={item.label} aria-current={activePage === item.id ? 'page' : undefined}
                 className={`nav-item ${activePage === item.id ? 'active' : ''}`}
+                onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onNavigate(item.id); } }}
                 onClick={() => onNavigate(item.id)}>
                 {Icons[item.icon]}
                 <span>{item.label}</span>
@@ -60,5 +82,17 @@ export default function Sidebar({ activePage, onNavigate }) {
       </nav>
       <div className="sidebar-footer">v0.3.0 · 2026-06-28</div>
     </aside>
+    <nav className="mobile-navigation" aria-label="常用导航">
+      {common.map(([id,label,icon])=><button type="button" key={id} aria-current={activePage===id?'page':undefined} onClick={()=>navigate(id)}>{Icons[icon]}<span>{label}</span></button>)}
+      <button type="button" ref={opener} aria-expanded={moreOpen} aria-controls="finance-all-tools" onClick={()=>setMoreOpen(true)}>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg><span>更多</span></button>
+    </nav>
+    {moreOpen&&<div className="mobile-tools-backdrop" onClick={event=>{if(event.target===event.currentTarget)setMoreOpen(false);}}>
+      <section ref={panel} id="finance-all-tools" className="mobile-tools" role="dialog" aria-modal="true" aria-label="全部功能" onKeyDown={trap}>
+        <header><h2>全部功能</h2><button type="button" onClick={()=>setMoreOpen(false)} aria-label="关闭全部功能">关闭</button></header>
+        {Object.entries(sections).map(([section,items])=><section key={section}><h3>{section}</h3><div>{items.map(item=><button type="button" key={item.id}
+          aria-current={activePage===item.id?'page':undefined} onClick={()=>navigate(item.id)}>{Icons[item.icon]}<span>{item.label}</span></button>)}</div></section>)}
+      </section>
+    </div>}</>
   );
 }

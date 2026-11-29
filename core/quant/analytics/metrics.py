@@ -444,7 +444,19 @@ def _benchmark_metrics(
     trading_days_per_year: int,
 ) -> dict[str, float]:
     """相对基准：超额收益、信息比率、胜出月份比例。"""
-    aligned_equity = equity_df["equity"].astype(float)
+    equity_dates = (
+        equity_df["trade_date"]
+        if "trade_date" in equity_df.columns
+        else equity_df.index
+    )
+    aligned_equity = pd.Series(
+        equity_df["equity"].astype(float).to_numpy(),
+        index=pd.DatetimeIndex(pd.to_datetime(equity_dates)),
+    )
+    benchmark = benchmark.astype(float).copy()
+    benchmark.index = pd.DatetimeIndex(pd.to_datetime(benchmark.index))
+    aligned_equity = aligned_equity.loc[~aligned_equity.index.duplicated(keep="last")]
+    benchmark = benchmark.loc[~benchmark.index.duplicated(keep="last")]
     benchmark = benchmark.reindex(aligned_equity.index).dropna()
     equity_aligned = aligned_equity.reindex(benchmark.index)
 
