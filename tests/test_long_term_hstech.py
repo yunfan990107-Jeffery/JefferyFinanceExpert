@@ -1,10 +1,11 @@
 from datetime import date
 from types import SimpleNamespace
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from api.long_term import router
-from core import long_term, long_term_manager
+from core import long_term, long_term_hstech, long_term_manager
 
 
 def client(tmp_path,monkeypatch):
@@ -26,15 +27,16 @@ def test_approved_weights_and_conditional_salary_budget(tmp_path, monkeypatch):
     assert abs(sum(guide['amounts'].values())+guide['unallocated_cash']-20000)<.01
 
 
-def test_confirmed_current_strategy_keeps_icbc_and_30000_default_without_recording_trades(tmp_path, monkeypatch):
+def test_new_ledger_keeps_confirmed_targets_and_waits_for_entered_budget(tmp_path, monkeypatch):
     api=client(tmp_path,monkeypatch)
     state=api.get('/api/long-term').json()
-    assert state['settings']['salary_amount']==30000
-    assert state['settings']['bonus_amount']==300000
+    assert state['settings']['salary_amount']==0
+    assert state['settings']['bonus_amount']==0
     targets={asset['id']:asset['target'] for asset in state['assets']}
     assert targets=={'nasdaq':18,'sp500':12,'us_dividend':10,'strategy':12,
                      'yangtze':4,'icbc':4,'gold':20,'cash':15,'hstech':5,'other_cn':0}
-    assert state['policy']['confirmed_on']=='2026-11-14'
+    assert state['policy']['bank_confirmed_on']=='2026-11-14'
+    assert state['policy']['confirmed_on']=='2026-11-24'
     assert state['policy']['bank_asset']=='icbc'
     assert state['policy']['effective']=='2026-11-13'
     assert state['flows']==[] and state['snapshots']==[]
@@ -124,6 +126,8 @@ def test_refresh_uses_weighted_history_and_preserves_observation_date(tmp_path,m
     assert card['signal']['source_id']==tactical.SOURCE_ID and card['action']=='buy'
 
 
+@pytest.mark.skipif(not (long_term.RESEARCH.is_file() and long_term_hstech.RESEARCH.is_file()),
+                    reason="本机缺少私有组合或恒科研究归档")
 def test_current_research_is_the_approved_cash_source_not_the_nasdaq_source(tmp_path,monkeypatch):
     api=client(tmp_path,monkeypatch)
     study=api.get('/api/long-term/research').json()['current_hstech']

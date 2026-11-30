@@ -159,15 +159,6 @@ class QuantRepository:
     def close(self) -> None:
         self._connection.close()
 
-    def load_raw_stock_bars(self, ts_code: str, end: date, limit: int) -> pd.DataFrame:
-        """Read the most recent unadjusted daily bars for one stock."""
-        return self._connection.execute(
-            "SELECT ts_code, trade_date, open, high, low, close, vol, amount "
-            "FROM raw_daily WHERE ts_code = ? AND trade_date <= ? "
-            "ORDER BY trade_date DESC LIMIT ?",
-            [ts_code, end, limit],
-        ).fetchdf()
-
     def initialize(self) -> None:
         apply_schema(self._connection)
 

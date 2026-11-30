@@ -23,7 +23,7 @@ const NAV_ITEMS = [
   { id: 'news', label: '信息总览', icon: 'news', section: '分析' },
   { id: 'record', label: '记判断', icon: 'record', section: '操作' },
   { id: 'review', label: '复盘中心', icon: 'review', section: '操作' },
-  { id: 'portfolio', label: '持仓看板', icon: 'portfolio', section: '操作' },
+  { id: 'portfolio', label: '历史持仓看板', icon: 'portfolio', section: '操作' },
   { id: 'screen', label: '选股', icon: 'screen', section: '操作' },
   { id: 'calibration', label: '校准报告', icon: 'calibration', section: '提升' },
   { id: 'quant-overview', label: '系统概览', icon: 'quantOverview', section: '量化交易系统' },
@@ -36,7 +36,8 @@ const NAV_ITEMS = [
 export default function Sidebar({ activePage, onNavigate }) {
   const [moreOpen,setMoreOpen]=useState(false);
   const panel=useRef(null),opener=useRef(null);
-  const common=[['dashboard','总览','dashboard'],['daily-picks','推荐','quantScreen'],['portfolio','持仓','portfolio']];
+  const mobileLabels={'dashboard':'总览','daily-picks':'推荐','long-term-investing':'持仓'};
+  const common=Object.entries(mobileLabels).map(([id,label])=>[id,label,NAV_ITEMS.find(item=>item.id===id).icon]);
   useEffect(()=>{
     if(!moreOpen)return undefined;
     const previous=document.activeElement,oldOverflow=document.body.style.overflow;

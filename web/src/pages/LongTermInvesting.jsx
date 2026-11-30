@@ -204,20 +204,33 @@ export default function LongTermInvesting() {
   const [editor,setEditor] = useState(null);
   const [error,setError] = useState('');
   const [notice,setNotice] = useState('');
-  const [syncing,setSyncing] = useState(false);
+  const [updating,setUpdating] = useState(null);
+  const [retryAction,setRetryAction] = useState('read');
   const [refreshedAt,setRefreshedAt] = useState('');
   const header = useRef(null);
-  const refresh = async () => {
+  const requestLedger = React.useCallback(async (action = 'read') => {
     setError('');
-    setSyncing(true);
+    setUpdating(action);
     try {
-      setData(await apiRequest(ENDPOINT+'/manager/refresh',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({refresh_valuation:true})}));
-      setRefreshedAt(timeFormat.format(new Date()));
-    } catch (failure) { setError(failure.message); }
-    finally { setSyncing(false); }
-  };
-  useEffect(()=>{ refresh(); },[]);
+      const suffix = action === 'valuation' ? '/manager/valuation/refresh' : '/manager/refresh';
+      const next = action === 'read' ? await apiRequest(ENDPOINT) :
+        await apiRequest(ENDPOINT + suffix, {method:'POST'});
+      setData(next);
+      if (action === 'plan') setRefreshedAt(timeFormat.format(new Date()));
+    } catch (failure) {
+      setRetryAction(action);
+      setError(failure.message);
+    } finally {
+      setUpdating(null);
+    }
+  }, []);
+  const refresh = () => requestLedger();
+  useEffect(()=>{ requestLedger(); },[requestLedger]);
+  useEffect(()=>{
+    const restoreTab = () => setTab(initialTab());
+    window.addEventListener('popstate',restoreTab);
+    return () => window.removeEventListener('popstate',restoreTab);
+  },[]);
   useEffect(()=>{
     try { sessionStorage.setItem(RECORDS_STORAGE_KEY,JSON.stringify(recordView)); } catch { /* The current session can still navigate. */ }
   },[recordView]);
@@ -226,14 +239,14 @@ export default function LongTermInvesting() {
   const navigate = next => {
     const url = new URL(window.location.href);
     url.searchParams.set('invest',next);
-    window.history.replaceState(window.history.state,'',url);
+    if (url.href !== window.location.href) window.history.pushState(window.history.state,'',url);
     setTab(next);
     header.current?.scrollIntoView?.({block:'start'});
   };
   return <div className="lt-page">
     <header className="lt-workbench-head" ref={header}><h1>长期投资策略</h1><span>人民币账本</span></header>
     {error && <div className="lt-warning lt-error-bar" role="alert"><span>{error}</span>
-      <button className="lt-link" onClick={refresh}>重试</button></div>}
+      <button className="lt-link" disabled={updating!==null} onClick={()=>requestLedger(retryAction)}>重试</button></div>}
     {notice && <p className="lt-success" role="status">{notice}</p>}
     {!data && !error && <div className="lt-card" role="status">正在载入投资账本…</div>}
     {data && <>
@@ -244,7 +257,8 @@ export default function LongTermInvesting() {
         </button>)}</nav>
       {tab==='overview' && <>
         <AllocationPanel data={data} snapshot={snapshot} open={open} showResearch={()=>navigate('research')}/>
-        {data.manager && <InvestmentManager data={data} refresh={refresh} syncing={syncing} refreshedAt={refreshedAt}/>}
+        {data.manager && <InvestmentManager data={data} refresh={()=>requestLedger('plan')}
+          refreshValuation={()=>requestLedger('valuation')} updating={updating} refreshedAt={refreshedAt}/>}
         <details className="lt-card lt-execution-check lt-estimate-history"><summary>完整估值记录与独立应急金</summary>
           <SnapshotHistory data={data} open={open} refresh={refresh}/>
           <p className="lt-helper">独立应急金：{snapshot ? money(snapshot.reserve) : '等待确认余额'}，独立于长期组合权重和收益。</p>
@@ -263,7 +277,7 @@ export default function LongTermInvesting() {
         <ResearchView/>
       </>}
       {editor && <InvestmentEditor editor={editor} data={data} close={()=>setEditor(null)}
-        saved={async ()=>{setEditor(null);setNotice('记录已保存。');await refresh();}}/>}
+        saved={async ()=>{setEditor(null);setNotice('记录已保存。');await requestLedger('plan');}}/>}
     </>}
   </div>;
 }

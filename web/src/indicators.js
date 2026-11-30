@@ -1,63 +1,47 @@
 // Technical indicators for candlestick charts
 
 export function calcEMA(data, period) {
-  const result = new Array(data.length).fill(null);
-  if (data.length < period) return result;
+  return smoothEMA(data.map(bar => bar.close), period);
+}
+
+function smoothEMA(values, period) {
+  // pandas ewm(span=period, adjust=False, ignore_na=False).
   const alpha = 2 / (period + 1);
-  let sum = 0;
-  for (let i = 0; i < period; i++) sum += data[i].close;
-  let ema = sum / period;
-  result[period - 1] = ema;
-  for (let i = period; i < data.length; i++) {
-    ema = data[i].close * alpha + ema * (1 - alpha);
-    result[i] = ema;
-  }
-  return result;
+  let ema = null;
+  let previousWeight = 1;
+  return values.map(value => {
+    if (ema !== null) previousWeight *= 1 - alpha;
+    if (!Number.isFinite(value)) return ema;
+    ema = ema === null ? value : (previousWeight * ema + alpha * value) / (previousWeight + alpha);
+    previousWeight = 1;
+    return ema;
+  });
 }
 
 export function calcMACD(data) {
   const ema12 = calcEMA(data, 12);
-  const slowPeriod = 26;
-  const signalPeriod = 9;
-  const ema26 = calcEMA(data, slowPeriod);
-  const firstDif = slowPeriod - 1;
-  const firstSignal = firstDif + signalPeriod - 1;
-  const signalAlpha = 2 / (signalPeriod + 1);
-  const dif = new Array(data.length).fill(null);
-  const dea = new Array(data.length).fill(null);
-  const macd = new Array(data.length).fill(null);
-  let initialDifSum = 0;
-  for (let i = firstDif; i < data.length; i++) {
-    dif[i] = ema12[i] - ema26[i];
-    if (i < firstSignal) {
-      initialDifSum += dif[i];
-      continue;
-    }
-    // Seed the 9-period signal with its mean, then smooth from that value.
-    dea[i] = i === firstSignal
-      ? (initialDifSum + dif[i]) / signalPeriod
-      : dea[i - 1] + signalAlpha * (dif[i] - dea[i - 1]);
-    macd[i] = 2 * (dif[i] - dea[i]);
-  }
+  const ema26 = calcEMA(data, 26);
+  const dif = ema12.map((value, i) => value === null ? null : value - ema26[i]);
+  const dea = smoothEMA(dif, 9);
+  const macd = dif.map((value, i) => value === null ? null : 2 * (value - dea[i]));
   return { dif, dea, macd };
 }
 
 export function calcKDJ(data, n = 9) {
-  const k = new Array(data.length).fill(null);
-  const d = new Array(data.length).fill(null);
-  const j = new Array(data.length).fill(null);
-  let kPrev = 50, dPrev = 50;
-  for (let i = n - 1; i < data.length; i++) {
+  if (!data.length) return { k: [], d: [], j: [] };
+  // Mirror calc_kdj: shorter initial windows contribute, with K/D seeded at 50.
+  const k = [50], d = [50], j = [50];
+  for (let i = 1; i < data.length; i++) {
     let hh = -Infinity, ll = Infinity;
-    for (let t = i - n + 1; t <= i; t++) {
-      if (data[t].high > hh) hh = data[t].high;
-      if (data[t].low < ll) ll = data[t].low;
+    for (let t = Math.max(0, i - n + 1); t <= i; t++) {
+      if (Number.isFinite(data[t].high)) hh = Math.max(hh, data[t].high);
+      if (Number.isFinite(data[t].low)) ll = Math.min(ll, data[t].low);
     }
-    const rsv = hh !== ll ? ((data[i].close - ll) / (hh - ll)) * 100 : 50;
-    const kVal = 2 / 3 * kPrev + 1 / 3 * rsv;
-    const dVal = 2 / 3 * dPrev + 1 / 3 * kVal;
-    k[i] = kVal; d[i] = dVal; j[i] = 3 * kVal - 2 * dVal;
-    kPrev = kVal; dPrev = dVal;
+    const rsv = Number.isFinite(hh) && Number.isFinite(ll) && Number.isFinite(data[i].close) && hh !== ll
+      ? ((data[i].close - ll) / (hh - ll)) * 100 : 50;
+    k[i] = 2 / 3 * k[i - 1] + rsv / 3;
+    d[i] = 2 / 3 * d[i - 1] + k[i] / 3;
+    j[i] = 3 * k[i] - 2 * d[i];
   }
   return { k, d, j };
 }

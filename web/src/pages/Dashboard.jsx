@@ -228,12 +228,16 @@ export default function Dashboard({ onNavigate }) {
             <p className="dashboard-note">暂无板块行情数据。</p>
           </div>
 
-          {/* Portfolio mini */}
-          {portfolioStatus !== 'cached' && <div className="card"><span className="card-title">💼 我的持仓</span><p className="dashboard-note">{portfolioStatus === 'loading' ? '正在读取持仓…' : portfolioStatus === 'error' ? '持仓读取失败，请重试。' : '暂无持仓。'}</p></div>}
+          <div className="card">
+            <span className="card-title">长期投资</span>
+            <p className="dashboard-note">查看实盘持仓、目标偏差和下一笔投入。</p>
+            <button className="btn" type="button" onClick={() => onNavigate('long-term-investing')}>打开投资总览</button>
+          </div>
+          {portfolioStatus !== 'cached' && <div className="card"><span className="card-title">历史持仓</span><p className="dashboard-note">{portfolioStatus === 'loading' ? '正在读取持仓…' : portfolioStatus === 'error' ? '持仓读取失败，请重试。' : '暂无持仓。'}</p></div>}
           {portfolio && portfolio.length > 0 && (
             <div className="card">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-                <span className="card-title" style={{ margin: 0 }}>💼 我的持仓</span>
+                <span className="card-title" style={{ margin: 0 }}>历史持仓</span>
                 <span style={{ fontSize: 12, color: 'var(--primary)', cursor: 'pointer' }} onClick={() => onNavigate('portfolio')}>详情 →</span>
               </div>
               <div style={{ display: 'flex', gap: 8 }}>

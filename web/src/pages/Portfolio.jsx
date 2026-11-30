@@ -258,6 +258,11 @@ export default function Portfolio() {
 
   return (
     <div>
+      <section className="card">
+        <h2 className="card-title">历史持仓看板</h2>
+        <p>此处保留旧账户记录。当前实盘持仓、资产目标和资金安排见投资总览。</p>
+        <a className="btn" href="/?invest=overview">打开投资总览</a>
+      </section>
       {/* ── Row 1: 收益概览 + 分布图 ── */}
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14, marginBottom: 14 }}>
         {/* 收益概览 + 曲线 */}

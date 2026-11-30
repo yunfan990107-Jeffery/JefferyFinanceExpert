@@ -5,29 +5,29 @@ import json
 from math import isfinite
 
 import requests
-from core import long_term as ledger
+from core import long_term as ledger, long_term_policy as policy
 
 SOURCE_URL="https://etf.whatsid.me/indices/valuation"
-SOURCE_ID="workbench:HSTECH:display_history:weighted-pe"
+SOURCE_ID=policy.asset_rule('hstech')['source_id']
 HISTORY_URL="https://etf.whatsid.me/api/valuation/history"
-MAX_AGE=14
-ENTRY_PE=22
-EXIT_PE=25
+RESEARCH = ledger.ROOT / "投资管理与规划/研究/恒科低估买入估值修复退出-2026-11-12/资金来源对照/results.json"
 _last_attempt={}
 _errors={}
 
 
-def evaluate(signal,now):
-    if not signal or signal.get('source_id')!=SOURCE_ID:
+def evaluate(signal,now,rule=None):
+    if rule is None:
+        rule=policy.asset_rule('hstech')
+    if not signal or signal.get('source_id')!=rule['source_id']:
         return 'verify'
     try:
         pe=float(signal['pe'])
         age=(now-date.fromisoformat(signal['date'])).days
     except (ValueError,TypeError,KeyError):
         return 'verify'
-    if not isfinite(pe) or pe<=0 or not 1<=age<=MAX_AGE:
+    if not isfinite(pe) or pe<=0 or not rule['signal_min_age_days']<=age<=rule['signal_max_age_days']:
         return 'verify'
-    return 'buy' if pe<=ENTRY_PE else 'sell' if pe>=EXIT_PE else 'hold'
+    return 'buy' if pe<=rule['entry_pe'] else 'sell' if pe>=rule['exit_pe'] else 'hold'
 
 
 def refresh():
@@ -53,7 +53,7 @@ def refresh():
             if day<=ledger.today() and pe is not None and isfinite(float(pe)) and float(pe)>0:
                 samples.append((day,float(pe)))
         day,pe=max(samples)
-        signal=dict(pe=pe,source=SOURCE_URL,source_id=SOURCE_ID,checked_at=clock.isoformat())
+        signal=dict(pe=pe,source=SOURCE_URL,source_id=policy.asset_rule('hstech')['source_id'],checked_at=clock.isoformat())
         with ledger.connection() as db:
             db.execute('INSERT OR REPLACE INTO manager_signals VALUES (?, ?, ?)',('hstech',day.isoformat(),json.dumps(signal)))
         _errors.pop(key,None)
@@ -70,16 +70,29 @@ def sale_receipt(key,day,amount):
         db.execute('BEGIN IMMEDIATE')
         saved=db.execute('SELECT day,body FROM manager_plans WHERE flow_id=? AND batch=1',(flow_id,)).fetchone()
         if saved:
-            if saved['day']==day.isoformat() and json.loads(saved['body'])==body:
+            saved_body=json.loads(saved['body'])
+            if saved['day']==day.isoformat() and all(saved_body.get(field)==value for field,value in body.items()):
                 return
             raise ValueError('同一卖出回单已登记，请核对原记录；不能重复增加回款。')
+        day_text=day.isoformat()
+        snapshot=db.execute('SELECT MAX(day) FROM snapshots WHERE day<=?', (day_text,)).fetchone()[0]
+        observation=db.execute('SELECT day,body FROM manager_signals WHERE asset=? AND day<? ORDER BY day DESC LIMIT 1',
+                               ('hstech',day_text)).fetchone()
+        body.update(policy.plan_rules(('hstech',)), snapshot_day=snapshot)
+        signal_day=None
+        if observation:
+            signal={**json.loads(observation['body']), 'date':observation['day']}
+            if evaluate(signal,day,body['execution_rules']['hstech'])!='verify':
+                signal_day=observation['day']
+        body['signal_observation_days']={'hstech':signal_day}
         db.execute('INSERT INTO manager_plans VALUES (?,1,?,?,?,?)',
-                   (flow_id,day.isoformat(),day.isoformat(),ledger.today().isoformat(),json.dumps(body)))
+                   (flow_id,day_text,snapshot or '',ledger.today().isoformat(),json.dumps(body)))
 
 
 def view(state,pending,signals):
+    rule=policy.asset_rule('hstech')
     signal=signals.get('hstech')
-    action=evaluate(signal,date.fromisoformat(state['today']))
+    action=evaluate(signal,date.fromisoformat(state['today']),rule)
     snapshot=state['snapshots'][-1] if state['snapshots'] else None
     value=snapshot['values'].get('hstech') if snapshot else None
     holding_day=snapshot['date'] if value is not None else None
@@ -88,16 +101,17 @@ def view(state,pending,signals):
         value=observed['value']
         holding_day=observed.get('start_date',observed['date'])
     holding_stale=holding_day is None or (date.fromisoformat(state['today'])-date.fromisoformat(holding_day)).days>7
-    return dict(action=action,entry_pe=ENTRY_PE,exit_pe=EXIT_PE,target=5,core_cash_target=15,
-                signal=signal,source=SOURCE_URL,source_id=SOURCE_ID,max_age_days=MAX_AGE,
+    return dict(action=action,entry_pe=rule['entry_pe'],exit_pe=rule['exit_pe'],target=rule['target'],rule=rule,
+                core_cash_target=policy.asset_rule('cash')['target'],
+                signal=signal,source=SOURCE_URL,source_id=rule['source_id'],max_age_days=rule['signal_max_age_days'],
                 securities_value=value,sell_value=value if action=='sell' and value else 0,
                 holding_date=holding_day,holding_stale=holding_stale,
                 reserved_cash=sum(row['amount'] for row in pending if row['asset']=='hstech')/100,
-                error=_errors.get(str(ledger.DB)),hard_cap=False)
+                error=_errors.get(str(ledger.DB)),hard_cap=rule['hard_cap'])
 
 
 def research():
-    path=ledger.ROOT/'投资管理与规划/研究/恒科低估买入估值修复退出-2026-11-12/资金来源对照/results.json'
+    path=RESEARCH
     if not path.exists():
         return None
     raw=json.loads(path.read_text(encoding='utf-8'))

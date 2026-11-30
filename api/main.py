@@ -23,7 +23,7 @@ from api.daily_picks import router as daily_picks_router
 from api.daily_picks_charts import router as daily_picks_charts_router
 from api.dashboard import router as dashboard_router
 
-from core import data_fetcher, intel, calibration, portfolio
+from core import market_sync, data_fetcher, intel, calibration, market_chart, portfolio
 from core.feishu_client import FeishuClient
 from core.config import config
 from core.research_zg import build_zg_bundle, prepare_zg_frame, run_screeners
@@ -444,13 +444,8 @@ def stock_price(code: str):
 @app.get("/api/stock/kline/{code}")
 def stock_kline(code: str, days: int = Query(60, ge=1),
                 period: Literal["day", "week", "month"] = "day"):
-    """获取个股 K 线，周线及月线的 days 表示最多返回的根数。"""
-    if period == "day":
-        return {"data": data_fetcher.get_kline(code, days=days)}
-    calendar_days = {"week": 7, "month": 31}[period] * (min(days, 500) + 1)
-    rows = data_fetcher.get_long_stock_kline(code, calendar_days=calendar_days)
-    result = data_fetcher.aggregate_kline(rows, period)[-days:]
-    return {"data": result}
+    """获取个股 K 线和行情状态，days 表示最多返回的根数。"""
+    return market_chart.stock_chart(code, period, days)
 
 
 @app.get("/api/market/indices")
@@ -853,116 +848,14 @@ def portfolio_curve(type: str = "全部", days: int = 90):
 # 数据同步
 # ═══════════════════════════════════════════════════════════════════
 
-import subprocess as _sp, threading as _th
-
-_sync_status = {"running": False, "stage": "", "log": [], "done": False, "pct1": 0, "pct2": 0}
-
-def _run_sync():
-    global _sync_status
-    _sync_status = {"running": True, "stage": "启动中…", "log": [], "done": False, "pct1": 0, "pct2": 0}
-    try:
-        # 智能检测需要补多少天
-        import sqlite3 as _sq
-        db = str(Path(__file__).resolve().parent.parent / "data" / "market_data.sqlite")
-        conn = _sq.connect(db)
-        latest = conn.execute("SELECT MAX(date) FROM daily_k WHERE CAST(SUBSTR(date,1,4) AS INTEGER) < 2030").fetchone()[0] or "2000-01-01"
-        conn.close()
-        from datetime import date as _date
-        gap = (_date.today() - _date.fromisoformat(latest)).days if latest else 365
-        days = max(1, min(gap + 3, 365))  # 至少1天，最多365天，加3天缓冲
-        _sync_status["log"].append(f"最新数据: {latest}，需补 {days} 天")
-        _sync_status["pct1"] = 2
-        _sync_status["stage"] = "连接数据源…"
-        proc = _sp.Popen(
-            [sys.executable, "-B", "-u", str(Path(__file__).resolve().parent.parent / "scripts" / "sync_daily.py"), "--days", str(days)],
-            stdout=_sp.PIPE, stderr=_sp.STDOUT, text=True, bufsize=1,
-            cwd=str(Path(__file__).resolve().parent.parent)
-        )
-        # 步骤权重（总100%），用于合成单一总进度条
-        import re
-        _W = {"KLINE": 38, "INDEX": 2, "STOCK": 3, "CONCEPT": 15, "FUND": 2, "SIGNAL": 40}
-        _ORDER = ["KLINE", "INDEX", "STOCK", "CONCEPT", "FUND", "SIGNAL"]
-        def _overall(step, pct):
-            total = 0
-            for s in _ORDER:
-                if s == step:
-                    total += _W[s] * pct / 100
-                    break
-                else:
-                    total += _W[s]
-            return int(total)
-        for line in iter(proc.stdout.readline, ''):
-            line = line.strip()
-            if not line: continue
-            _sync_status["log"].append(line)
-            if len(_sync_status["log"]) > 100: _sync_status["log"] = _sync_status["log"][-100:]
-            # Parse progress: "[KLINE:200/7368] 3%" / "[CONCEPT:50/400] 12%" / "[SIGNAL:500/5000] 10%"
-            m = re.search(r'\[(KLINE|CONCEPT|SIGNAL):(\d+)/(\d+)\]\s*(\d+)%', line)
-            if m:
-                step, pct = m.group(1), int(m.group(4))
-                _sync_status["pct1"] = _overall(step, pct)
-                if step == "KLINE":
-                    _sync_status["stage"] = f"个股/指数K线 {pct}%"
-                elif step == "CONCEPT":
-                    _sync_status["stage"] = f"板块数据 {pct}%"
-                elif step == "SIGNAL":
-                    _sync_status["stage"] = f"Z哥指标计算 {pct}%"
-            elif '指数 K 线' in line:
-                _sync_status["pct1"] = _W["KLINE"]
-                _sync_status["stage"] = "指数K线"
-            elif '股票列表' in line:
-                _sync_status["pct1"] = _W["KLINE"] + _W["INDEX"]
-                _sync_status["stage"] = "股票列表"
-            elif '概念 K 线' in line:
-                _sync_status["pct1"] = _W["KLINE"] + _W["INDEX"] + _W["STOCK"]
-                _sync_status["stage"] = "板块数据"
-            elif '概念资金' in line:
-                _sync_status["pct1"] = sum(_W[s] for s in _ORDER[:4])
-                _sync_status["stage"] = "概念资金流"
-            elif 'Z哥信号' in line:
-                _sync_status["pct1"] = sum(_W[s] for s in _ORDER[:5])
-                _sync_status["stage"] = "Z哥指标计算"
-        proc.wait()
-        if proc.returncode:
-            raise RuntimeError(f"行情数据同步失败（退出码 {proc.returncode}）")
-        _sync_status["pct1"] = 96
-        _sync_status["stage"] = "更新宏观与特别关注情报"
-        _sync_status["log"].append("开始更新宏观数据、政策新闻与特别关注股票新闻")
-        try:
-            intelligence_run = intelligence_service.queue_refresh()
-            intelligence_service.run_refresh(intelligence_run["run_id"])
-            _sync_status["log"].append("信息情报更新完成")
-        except Exception as intelligence_error:
-            _sync_status["log"].append(f"信息情报更新失败，行情数据已正常完成: {intelligence_error}")
-        _sync_status["done"] = True
-        _sync_status["stage"] = "完成"
-        _sync_status["pct1"] = 100
-    except Exception as e:
-        _sync_status["log"].append(f"错误: {e}")
-        _sync_status["done"] = True
-        _sync_status["stage"] = "失败"
-    finally:
-        _sync_status["running"] = False
-
-
 @app.post("/api/sync/start")
 def sync_start():
-    if _sync_status["running"]:
-        return {"ok": False, "error": "同步已在运行中"}
-    _th.Thread(target=_run_sync, daemon=True).start()
-    return {"ok": True}
+    return market_sync.start(intelligence_service)
 
 
 @app.get("/api/sync/status")
 def sync_status():
-    return {
-        "running": _sync_status["running"],
-        "stage": _sync_status["stage"],
-        "log": _sync_status["log"],
-        "done": _sync_status["done"],
-        "pct1": _sync_status["pct1"],
-        "pct2": _sync_status["pct2"],
-    }
+    return market_sync.status()
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -975,4 +868,6 @@ def health():
         "status": "ok",
         "llm_ready": config.llm_ready(),
         "feishu_ready": True,
+        "market": market_chart.market_health(),
+        "dashboard_sync": {key: value for key, value in market_sync.status().items() if key != "log"},
     }

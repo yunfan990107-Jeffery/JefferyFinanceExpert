@@ -23,6 +23,18 @@ const base = {
 };
 const manager = {usable:false,pending:[],reserved:0,bought:0,waiting:[],scenario:null,calendar:[],observations:[]};
 
+test('loads the saved ledger first and retains it when an explicit valuation refresh fails',async()=>{
+  apiRequest.mockResolvedValueOnce({...base,manager});
+  apiRequest.mockRejectedValueOnce(new Error('估值更新超时'));
+  render(<LongTermInvesting/>);
+  await screen.findByRole('region',{name:'持仓与目标对照'});
+  expect(apiRequest.mock.calls).toEqual([['/api/long-term']]);
+  fireEvent.click(screen.getByRole('button',{name:'更新恒科估值'}));
+  expect(await screen.findByRole('alert')).toHaveTextContent('估值更新超时');
+  expect(screen.getByRole('region',{name:'持仓与目标对照'})).toBeVisible();
+  expect(screen.getByRole('region',{name:'收益走势'})).toBeVisible();
+});
+
 test('keeps allocation full width and places performance last',async()=>{
   apiRequest.mockResolvedValue({...base,manager});render(<LongTermInvesting/>);
   const allocation=await screen.findByRole('region',{name:'持仓与目标对照'});
@@ -66,7 +78,7 @@ test('shows the adopted HSTECH rules and sale advice without requiring a new sal
   render(<LongTermInvesting/>);
   const card=await screen.findByRole('region',{name:'恒科战术资金池'});
   expect(within(card).getByText(/估值已回归：复核持仓后全部卖出/)).toBeVisible();
-  expect(within(card).getByText('目标 5% · 由核心货基 20% 调整至 15%')).toBeVisible();
+  expect(within(card).getByText('恒科目标 5% · 核心货基目标 15%')).toBeVisible();
   expect(within(card).getByText(/2026-11-27/)).toBeVisible();
 });
 

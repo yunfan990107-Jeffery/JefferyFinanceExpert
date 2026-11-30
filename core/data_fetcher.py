@@ -252,19 +252,28 @@ def get_long_stock_kline(code: str, calendar_days: int) -> list[dict]:
         try:
             repository = QuantRepository(DEFAULT_DB_PATH, read_only=True)
             try:
-                bars = repository.load_raw_stock_bars(f"{code}.{exchange}", end, calendar_days)
+                bars = read_raw_stock_kline(repository, f"{code}.{exchange}", end, calendar_days)
             finally:
                 repository.close()
         except Error as exc:
             logger.warning("Long K-line cache unavailable for %s: %s", code, type(exc).__name__)
         else:
-            quotes = bars[["trade_date", "open", "high", "low", "close", "vol"]].dropna()
-            quotes = quotes.loc[quotes.trade_date >= pd.Timestamp(end - timedelta(days=calendar_days))]
-            if not quotes.empty:
-                return quotes.assign(trade_date=quotes.trade_date.dt.strftime("%Y-%m-%d")).rename(
-                    columns={"trade_date": "date", "vol": "volume"}
-                ).sort_values("date").to_dict("records")
+            start = (end - timedelta(days=calendar_days)).isoformat()
+            quotes = [bar for bar in bars if bar["date"] >= start]
+            if quotes:
+                return quotes
     return get_kline(code, days=calendar_days)
+
+
+def read_raw_stock_kline(repository, ts_code: str, end: date, limit: int) -> list[dict]:
+    from core.quant_quote_reader import load_raw_stock_bars
+
+    bars = load_raw_stock_bars(repository, ts_code, end, limit)
+    cols = ["trade_date", "open", "high", "low", "close", "vol"]
+    quotes = bars[cols].replace([float("inf"), float("-inf")], None).dropna()
+    return quotes.assign(trade_date=quotes.trade_date.dt.strftime("%Y-%m-%d")).rename(
+        columns={"trade_date": "date", "vol": "volume"}
+    ).sort_values("date").to_dict("records")
 
 
 def aggregate_kline(rows: list[dict], period: str) -> list[dict]:

@@ -15,6 +15,7 @@ import numpy as np
 import pandas as pd
 
 from core.quant.data.repository import QuantRepository
+from core.quant_quote_reader import load_raw_stock_bars
 from core.research_zg import build_zg_bundle, prepare_zg_frame
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -71,7 +72,7 @@ class RecommendationChartStore:
             return pd.DataFrame()
         repository = QuantRepository(self.database, read_only=True)
         try:
-            frame = repository.load_raw_stock_bars(code, end, days)
+            frame = load_raw_stock_bars(repository, code, end, days)
         finally:
             repository.close()
         return self._validated(frame,code,end)

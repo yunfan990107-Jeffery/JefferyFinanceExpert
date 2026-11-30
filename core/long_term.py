@@ -8,23 +8,13 @@ from pathlib import Path
 import sqlite3
 from statistics import median
 
-from core import long_term_research
+from core import long_term_policy, long_term_research
 
 ROOT = Path(__file__).resolve().parents[1]
 DB = ROOT / "data" / "long_term_investing.sqlite"
 RESEARCH = long_term_research.ARCHIVE
-ASSETS = {
-    "nasdaq": ("纳斯达克 100", 18, "全球权益"),
-    "sp500": ("标普 500", 12, "全球权益"),
-    "us_dividend": ("美股红利 · SCHD", 10, "全球权益"),
-    "strategy": ("策略一 · D23", 12, "境内权益"),
-    "yangtze": ("长江电力", 4, "境内权益"),
-    "icbc": ("工商银行 A 股", 4, "境内权益"),
-    "gold": ("黄金", 20, "分散资产"),
-    "cash": ("人民币货基", 15, "核心流动资金"),
-    "hstech": ("恒生科技 · 估值战术池", 5, "中港权益"),
-    "other_cn": ("其他中港权益", 0, "待调整"),
-}
+ASSETS = {key: (rule["label"], rule["target"], rule["group"])
+          for key, rule in long_term_policy.current_policy()["asset_rules"].items()}
 DOMESTIC = {"strategy", "yangtze", "icbc", "other_cn", "hstech"}
 DEFAULTS = dict(salary_amount=0, salary_day=31, bonus_amount=0, bonus_month=2, bonus_day=31)
 
@@ -248,13 +238,13 @@ def month_shift(day, offset):
 
 def bonus_batches(flows, completed):
     batches = []
+    offsets = long_term_policy.current_policy()["contribution_release_months"]["bonus"]
     for flow in reversed(flows):
         if flow["kind"] != "bonus":
             continue
         day = date.fromisoformat(flow["date"])
-        for offset in range(3):
+        for step, offset in enumerate(offsets, start=1):
             due = month_shift(day, offset)
-            step = offset+1
             batches.append(dict(id=flow["id"], batch=step, due=due.isoformat(), complete=(flow["id"],step) in completed))
     return batches
 
@@ -293,11 +283,7 @@ def state():
         reminders=[yuan(s, ("amount","paid","remaining")) for s in reminders(settings,flows,summary.get("start"),now)],
         bonus_batches=bonus_batches(flows,completed),
         assets=[dict(id=key,label=label,target=weight,group=group) for key,(label,weight,group) in ASSETS.items()],
-        policy=dict(version="2026-11-14-icbc-confirmed", effective="2026-11-13",
-                    confirmed_on="2026-11-14", bank_asset="icbc", cash_target=15,
-                    hstech_target=5, entry_pe=22, exit_pe=25, funding_source="cash", hard_cap=False,
-                    gold_frequency='weekly',gold_weekday=2,gold_confirmed_on='2026-11-18',
-                    hstech_frequency='weekly',hstech_weekday=2),
+        policy=long_term_policy.api_policy(),
     )
 
 
@@ -354,9 +340,11 @@ def allocation_from_values(amount, saved):
 
 
 def contribution_releases(kind, amount, arrival):
-    count = 3 if kind == "bonus" else 1
-    portion, remainder = divmod(amount, count)
-    return [dict(batch=i + 1, date=month_shift(arrival, i), amount=portion + (i < remainder)) for i in range(count)]
+    offsets = long_term_policy.current_policy()["contribution_release_months"]
+    months = offsets.get(kind, offsets["salary"])
+    portion, remainder = divmod(amount, len(months))
+    return [dict(batch=i + 1, date=month_shift(arrival, offset), amount=portion + (i < remainder))
+            for i, offset in enumerate(months)]
 
 
 def contribution_guide(values, reserved, amount, *, kind, arrival, batch, from_cash):
@@ -384,7 +372,8 @@ def contribution_guide(values, reserved, amount, *, kind, arrival, batch, from_c
     unallocated = budget - assigned
     return dict(
         releases=[yuan(item, ("amount",)) for item in releases],
-        schd_deadline=month_shift(release["date"], 3),
+        schd_deadline=month_shift(release["date"], long_term_policy.asset_rule("us_dividend")["max_wait_months"]),
+        **long_term_policy.plan_rules(ASSETS),
         amounts={key: value / 100 for key, value in amounts.items()},
         paused=paused, unallocated_cash=unallocated / 100, projected_total=total_after / 100,
         after={key: (value + amounts[key] + (unallocated if key == "cash" else 0)) / total_after * 100

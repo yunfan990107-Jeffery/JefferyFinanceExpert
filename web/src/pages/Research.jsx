@@ -12,11 +12,48 @@ const KLINE_PERIODS = {
   月线: { period: 'month', days: 48 },
 };
 
+const SOURCE_NAMES = {
+  'quant.duckdb/raw_daily': '本地交易日行情',
+  'market_data.sqlite/daily_k': '旧行情库',
+  'market_data.sqlite/kline_cache': '旧行情缓存',
+};
+const DIAGNOSES = {
+  primary_unavailable: '主行情库暂时无法读取',
+  primary_empty: '主行情库暂无日线',
+  source_behind: '主行情库缺少最近交易日的数据',
+  upstream_not_published: '上游尚未发布当日日线',
+  sync_failed: '主行情同步失败',
+};
+
 async function fetchKline(code, label) {
   const { period, days } = KLINE_PERIODS[label];
-  const prices = await apiFetch(`/api/stock/kline/${code}?days=${days}&period=${period}`);
-  if (!prices?.length) throw new Error(`暂无可用的${label}数据`);
-  return prices;
+  const quote = await apiRequest(`/api/stock/kline/${code}?days=${days}&period=${period}`, { preserveEnvelope: true });
+  if (!quote?.data?.length) {
+    const reason = DIAGNOSES[quote?.diagnosis];
+    throw new Error([`暂无可用的${label}数据`, reason].filter(Boolean).join('。'));
+  }
+  return quote;
+}
+
+function KlineStatus({ quote }) {
+  const session = quote.last_bar_closed === true ? '最后一根已收盘'
+    : quote.last_bar_closed === false ? '最后一根未收盘或待补行情' : '最后一根收盘状态待核实';
+  const reason = DIAGNOSES[quote.diagnosis];
+  return (
+    <div className="research-ohlc" role="status" aria-label="行情状态">
+      <span>截至 {quote.as_of || quote.data.at(-1).date}</span>
+      {quote.source && <span>{SOURCE_NAMES[quote.source] || quote.source}</span>}
+      {quote.adjustment && <span>{quote.adjustment === 'qfq' ? '前复权' : '未复权'}</span>}
+      <span>{session}</span>
+      {quote.status === 'insufficient' && <span>历史仅 {quote.data.length} 根，少于请求的 {quote.requested_bars} 根</span>}
+      {quote.fallback_reason && <span>正在使用本地备用行情</span>}
+      {quote.freshness === 'behind_market' && <span>{reason || '个股报价早于最近交易日，请核对停牌或缺数情况'}</span>}
+      {quote.fallback_reason && quote.freshness !== 'behind_market' && reason && <span>{reason}</span>}
+      {quote.freshness === 'calendar_unverified' && <span>交易日历覆盖待核实</span>}
+      {quote.diagnosis === 'sync_failed' && quote.sync_reason && <span>{quote.sync_reason}</span>}
+      {quote.freshness === 'behind_market' && <span>请核对最新交易日后再使用图表信号</span>}
+    </div>
+  );
 }
 const STAGE_LABELS = {
   snapshot: '整理行情、财务与外部事实',
@@ -32,7 +69,7 @@ export default function Research() {
   const [query, setQuery] = useState('');
   const [suggestions, setSuggestions] = useState([]);
   const [selectedCode, setSelectedCode] = useState('');
-  const [klineData, setKlineData] = useState([]);
+  const [quote, setQuote] = useState(null);
   const [stockInfo, setStockInfo] = useState(null);
   const [zgData, setZgData] = useState(null);
   const [report, setReport] = useState(null);
@@ -86,14 +123,14 @@ export default function Research() {
     cancelPolling();
     setJob(null);
     try {
-      const [prices, fundamentals, zg, currentReport] = await Promise.all([
+      const [nextQuote, fundamentals, zg, currentReport] = await Promise.all([
         fetchKline(code, kPeriod),
         apiFetch(`/api/stock/fundamentals/${code}`),
         apiFetch(`/api/zg/${code}`),
         apiRequest(`/api/research/ai/${code}/current`).catch(() => null),
       ]);
       setSelectedCode(code);
-      setKlineData(prices);
+      setQuote(nextQuote);
       setStockInfo(fundamentals || null);
       setZgData(zg?.error ? null : zg);
       setReport(currentReport);
@@ -121,7 +158,7 @@ export default function Research() {
     setLoading(true);
     setError('');
     try {
-      setKlineData(await fetchKline(selectedCode, label));
+      setQuote(await fetchKline(selectedCode, label));
       setKPeriod(label);
     } catch (requestError) {
       setError(requestError.message || 'K 线数据加载失败');
@@ -170,8 +207,9 @@ export default function Research() {
     }
   }, [cancelPolling, selectedCode]);
 
-  const lastBar = klineData[klineData.length - 1];
+  const lastBar = quote?.data.at(-1);
   const dailyChart = kPeriod === '日线';
+  const showDailyOverlays = dailyChart && quote?.adjustment !== 'qfq';
 
   return (
     <div className="research-page">
@@ -220,7 +258,7 @@ export default function Research() {
 
       <div className="research-layout">
         <section className="card research-chart-card" aria-label="K 线图部分">
-          {selectedCode && klineData.length ? (
+          {selectedCode && lastBar ? (
             <>
               <div className="research-card-head">
                 <div>
@@ -233,7 +271,7 @@ export default function Research() {
                       className={kPeriod === period ? 'is-active' : ''} onClick={() => changeKPeriod(period)}>{period}</button>
                   ))}
                   <button type="button" onClick={() => setSubIndicator(value => value === 'macd' ? 'kdj' : 'macd')}>{subIndicator.toUpperCase()}</button>
-                  {dailyChart && (
+                  {showDailyOverlays && (
                     <>
                       <button type="button" className={showZgLines ? 'is-active' : ''} onClick={() => setShowZgLines(value => !value)}>黄白线</button>
                       <button type="button" className={showBrick ? 'is-active' : ''} onClick={() => setShowBrick(value => !value)}>砖型图</button>
@@ -241,15 +279,19 @@ export default function Research() {
                   )}
                 </div>
               </div>
+              <KlineStatus quote={quote} />
+              {showDailyOverlays && (showZgLines || showBrick) && zgData?.as_of && zgData.as_of !== lastBar.date && (
+                <div className="research-ohlc">黄白线和砖型图截至 {zgData.as_of}</div>
+              )}
               <KlineChart
-                data={klineData}
+                data={quote.data}
                 height={520}
                 subIndicator={subIndicator}
-                maMode={dailyChart && showZgLines ? 'zg' : 'ma'}
-                zgSeries={dailyChart ? zgData?.chart : null}
-                showZgLines={dailyChart && showZgLines}
+                maMode={showDailyOverlays && showZgLines ? 'zg' : 'ma'}
+                zgSeries={showDailyOverlays ? zgData?.chart : null}
+                showZgLines={showDailyOverlays && showZgLines}
               />
-              {dailyChart && showBrick && <BrickChart data={zgData?.chart?.brick || []} />}
+              {showDailyOverlays && showBrick && <BrickChart data={zgData?.chart?.brick || []} />}
               {lastBar && (
                 <div className="research-ohlc">
                   <span>开 {lastBar.open?.toFixed(2)}</span>

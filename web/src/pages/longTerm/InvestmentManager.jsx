@@ -13,6 +13,8 @@ const BUY_CONDITIONS = {
   strategy:'资金留在策略一专用账户，等策略信号',
   hstech:'PE≤22才买入；PE≥25全部卖出，未触发时留在专属货基池',
 };
+const WEEKDAY_LABELS = ['周一','周二','周三','周四','周五','周六','周日'];
+const GROUP_BY_FREQUENCY = { monthly:'scheduled', weekly:'weekly', conditional:'conditional', signal:'conditional', cash:'cash' };
 
 function assetLabel(assets, id) {
   return assets.find(asset=>asset.id===id)?.label ?? id;
@@ -34,7 +36,7 @@ export function recordTitle(assets, event) {
   return `${label}${event.batch ? ` · 第 ${event.batch} 批` : ''}`;
 }
 
-function FundingAllocation({ assets, example, hstech }) {
+function FundingAllocation({ assets, example, hstech, rules }) {
   const release = example.releases[0];
   const isBonus = example.kind==='bonus';
   const groups = {
@@ -47,16 +49,19 @@ function FundingAllocation({ assets, example, hstech }) {
   for (const asset of assets) {
     const amount = example.amounts[asset.id] ?? 0;
     if (amount>0) {
+      const rule = rules?.[asset.id];
       let condition = BUY_CONDITIONS[asset.id];
       const eligible=asset.id==='hstech' && hstech?.action==='buy';
       if (asset.id==='hstech') condition=eligible
-        ? `符合条件，可以按周买入 · PE ${Number(hstech.signal.pe).toFixed(2)}（${hstech.signal.date}）。到账后复核，周三分批。`
+        ? `符合条件，可以按周买入 · PE ${Number(hstech.signal.pe).toFixed(2)}（${hstech.signal.date}）。到账后复核，${WEEKDAY_LABELS[rule?.weekday ?? 2]}分批。`
         : hstech?.action==='sell' ? '已达退出线，暂停周投并复核清仓；回款留池。'
         : hstech?.action==='hold' ? '估值未达买入线，本周暂停，资金继续预留。'
         : '待核实同口径估值，本周暂不买入。';
-      if (asset.id==='gold') condition='每周三分批；月度预算均分到可执行周三，休市顺延。奖金按各批释放后再拆周投。';
+      if (asset.id==='gold') condition=`每${WEEKDAY_LABELS[rule?.weekday ?? 2]}分批，休市顺延。奖金按各批释放后再拆周投。`;
+      if (asset.id==='us_dividend' && rule) condition=`人民币复权价不高于 ${rule.lookback_days} 日均线时买入，等待 ${rule.max_wait_months} 个月后复核。`;
       if (['nasdaq','sp500'].includes(asset.id)) condition=isBonus ? '奖金沿既定三批日期释放后安排。' : '每月工资到账后按本批预算投入。';
-      const group = asset.id==='cash' ? 'cash' : ['gold','hstech'].includes(asset.id) ? 'weekly' : ['nasdaq','sp500'].includes(asset.id) ? 'scheduled' : 'conditional';
+      const group = GROUP_BY_FREQUENCY[rule?.frequency] ??
+        (asset.id==='cash' ? 'cash' : ['gold','hstech'].includes(asset.id) ? 'weekly' : ['nasdaq','sp500'].includes(asset.id) ? 'scheduled' : 'conditional');
       groups[group].rows.push({id:asset.id,label:asset.label,amount,note:condition});
     } else if (example.paused[asset.id]) {
       groups.paused.rows.push({id:asset.id,label:asset.label,amount:0,note:PAUSE_REASON[example.paused[asset.id]]});
@@ -91,7 +96,7 @@ function WeeklySchedule({example, rows}) {
   const schedules=example.weekly_schedules ?? {gold:example.gold_schedule ?? []};
   const dates=[...new Set(rows.flatMap(row=>(schedules[row.id] ?? []).map(item=>item.date)))].sort();
   if (!dates.length) return <p className="lt-helper">到账后计算每周金额与日期。</p>;
-  return <div className="lt-weekly-calendar"><p className="lt-helper">周三计划 · 金额为本批分配，恒科每次需复核条件</p>
+  return <div className="lt-weekly-calendar"><p className="lt-helper">每周日期与本批分配金额。恒科每次需复核条件。</p>
     <table className="lt-weekly-table" aria-label="周定投日期与金额"><thead><tr><th>日期</th>
       {rows.map(row=><th key={row.id}>{row.id==='hstech' ? '恒科·达标时' : '黄金'}</th>)}</tr></thead>
       <tbody>{dates.map(day=><tr key={day}><td>{day}</td>{rows.map(row=>{
@@ -116,7 +121,7 @@ function valuationNote(data, usable) {
   return '按已录入金额作分配参考。资金到账后，用同期完整估值重算。';
 }
 
-export function InvestmentManager({ data, refresh, syncing, refreshedAt }) {
+export function InvestmentManager({ data, refresh, refreshValuation, updating, refreshedAt }) {
   const manager = data.manager;
   if (!manager) return null;
   const pending = [...manager.pending].sort((a,b)=>b.next_amount-a.next_amount);
@@ -131,20 +136,28 @@ export function InvestmentManager({ data, refresh, syncing, refreshedAt }) {
   return <section className="lt-card lt-manager" aria-labelledby="lt-manager-title">
     <div className="lt-card-head"><div><h2 id="lt-manager-title">投资管家</h2>
       {refreshedAt && <p role="status">已更新 · {refreshedAt}</p>}</div>
-      <button type="button" className="lt-btn lt-secondary" disabled={syncing} onClick={refresh}>{syncing ? '更新中…' : '更新执行清单'}</button>
+      <div>
+        <button type="button" className="lt-btn lt-secondary" disabled={updating!=null} onClick={refreshValuation}>
+          {updating==='valuation' ? '正在更新恒科估值…' : '更新恒科估值'}
+        </button>
+        <button type="button" className="lt-btn lt-secondary" disabled={updating!=null} onClick={refresh}>
+          {updating==='plan' ? '正在更新执行清单…' : '更新执行清单'}
+        </button>
+      </div>
     </div>
     {pending.length>0 && <div className="lt-table-wrap">
       <h3 className="lt-manager-action-title">{pending.some(item=>item.next_amount>0) ? '已到账资金怎么安排' : '待买资金已预留'}</h3>
       <table className="lt-table lt-allocation-table" aria-label="待买执行清单"><thead><tr>
-        <th scope="col">资产与释放日</th><th scope="col">仍预留</th><th scope="col">现在可安排</th><th scope="col">怎么做</th>
+        <th scope="col">资产与释放日</th><th scope="col">仍预留</th><th scope="col">今天可执行</th><th scope="col">待复核</th><th scope="col">怎么做</th>
       </tr></thead><tbody>{pending.map(item=><tr key={`${item.flow_id}:${item.batch}:${item.asset}`}>
         <th scope="row">{assetLabel(data.assets,item.asset)}<small>{item.date}</small></th>
-        <td data-label="仍预留">{money(item.amount)}</td><td data-label="现在可安排"><strong>{money(item.next_amount)}</strong></td>
-        <td data-label="怎么做">{item.status}{item.signal && <small>{item.asset==='hstech' ? `PE ${item.signal.pe} · 买入线22 / 退出线25` :
+        <td data-label="仍预留">{money(item.amount)}</td><td data-label="今天可执行"><strong>{money(item.next_amount)}</strong></td>
+        <td data-label="待复核">{item.review_amount>0 ? money(item.review_amount) : '—'}</td>
+        <td data-label="怎么做">{item.status}{item.signal && <small>{item.asset==='hstech' ? `PE ${item.signal.pe} · 买入线 ${item.rule?.entry_pe ?? manager.hstech?.entry_pe} / 退出线 ${item.rule?.exit_pe ?? manager.hstech?.exit_pe}` :
           `核对价 ${item.signal.price} / 参考值 ${item.signal.reference}`} · {item.signal.date}</small>}</td>
       </tr>)}</tbody></table>
     </div>}
-    {example?.releases.length>0 && <FundingAllocation assets={data.assets} example={example} hstech={manager.hstech}/>}
+    {example?.releases.length>0 && <FundingAllocation assets={data.assets} example={example} hstech={manager.hstech} rules={data.policy?.asset_rules}/>}
     <HstechStrategy manager={manager}/>
     {waiting.length>0 && <ul className="lt-calendar-events lt-manager-waiting">
       {waiting.map((item,index)=><li key={index}><div><strong>{KINDS[item.kind]}已到账 · 第 {item.batch} 批</strong>
@@ -154,11 +167,17 @@ export function InvestmentManager({ data, refresh, syncing, refreshedAt }) {
     <FundingPolicy assets={data.assets} values={values} complete={Boolean(snapshot)} policy={data.policy}/>
     {note && <p className="lt-scope-note">{note}</p>}
     {latest && <details className="lt-execution-check">
-      <summary>查看最近一批的分配理由</summary>
-      <p>{latest.kind==='hstech_sale' ? '恒科卖出回款' : KINDS[latest.kind]}第 {latest.batch} 批 {money(latest.amount)}，使用 {latest.valuation_day} 的估值日期。
-        {' '}其中 {money(latest.kept)} 留在组合流动资金。</p>
-      <ul>{Object.entries(latest.paused).map(([id,reason])=>
-        <li key={id}>{assetLabel(data.assets,id)} · {PAUSE_REASON[reason]} · 本批新增 {money(0)}</li>)}</ul>
+      <summary>查看到账资金去向</summary>
+      {[...manager.plans].reverse().map(plan=><details key={`${plan.flow_id}:${plan.batch}`} className="lt-execution-check">
+        <summary>{plan.day} · {plan.kind==='hstech_sale' ? '恒科卖出回款' : KINDS[plan.kind]}第 {plan.batch} 批 · {money(plan.amount)}</summary>
+        <p>{money(plan.kept)} 留在组合流动资金。估值日 {plan.valuation_day}。规则版本 {plan.policy_version || '历史记录待核实'}。</p>
+        <ul>{plan.assets?.map(item=><li key={item.asset}>
+          {assetLabel(data.assets,item.asset)} · 分配 {money(item.budget)} · 已成交 {money(item.paid)} · 仍预留 {money(item.reserved)}
+          {item.overrun>0 && ` · 超出预算 ${money(item.overrun)}`}
+        </li>)}</ul>
+        <ul>{Object.entries(plan.paused).map(([id,reason])=>
+          <li key={id}>{assetLabel(data.assets,id)} · {PAUSE_REASON[reason]} · 本批新增 {money(0)}</li>)}</ul>
+      </details>)}
     </details>}
     <p className="lt-helper">已预留待买 {money(manager.reserved)} · 已登记成交 {money(manager.bought)}
       {example && ' · 到账后按最新持仓重算'}</p>

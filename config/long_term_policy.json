@@ -1,0 +1,39 @@
+{
+  "version": "2026-11-24-weekly-execution",
+  "configuration_effective_on": "2026-11-13",
+  "rules_revised_on": "2026-11-24",
+  "confirmed_on": "2026-11-24",
+  "bank_asset": "icbc",
+  "bank_confirmed_on": "2026-11-14",
+  "gold_confirmed_on": "2026-11-18",
+  "hstech_confirmed_on": "2026-11-24",
+  "contribution_release_months": {
+    "salary": [0],
+    "bonus": [0, 1, 2]
+  },
+  "asset_rules": {
+    "nasdaq": {"label": "纳斯达克 100", "group": "全球权益", "target": 18, "frequency": "monthly"},
+    "sp500": {"label": "标普 500", "group": "全球权益", "target": 12, "frequency": "monthly"},
+    "us_dividend": {
+      "label": "美股红利 · SCHD", "group": "全球权益", "target": 10, "frequency": "conditional",
+      "lookback_days": 60, "max_wait_months": 3, "signal_max_age_days": 4
+    },
+    "strategy": {"label": "策略一 · D23", "group": "境内权益", "target": 12, "frequency": "signal"},
+    "yangtze": {
+      "label": "长江电力", "group": "境内权益", "target": 4, "frequency": "conditional",
+      "tranche_percentages": [25, 35, 40], "min_trade_sessions": 20, "lot_size": 100, "signal_max_age_days": 4
+    },
+    "icbc": {
+      "label": "工商银行 A 股", "group": "境内权益", "target": 4, "frequency": "conditional",
+      "tranche_percentages": [25, 35, 40], "min_trade_sessions": 20, "lot_size": 100, "signal_max_age_days": 4
+    },
+    "gold": {"label": "黄金", "group": "分散资产", "target": 20, "frequency": "weekly", "weekday": 2},
+    "cash": {"label": "人民币货基", "group": "核心流动资金", "target": 15, "frequency": "cash"},
+    "hstech": {
+      "label": "恒生科技 · 估值战术池", "group": "中港权益", "target": 5, "frequency": "weekly", "weekday": 2,
+      "min_interval_days": 7, "entry_pe": 22, "exit_pe": 25, "signal_min_age_days": 1, "signal_max_age_days": 14,
+      "source_id": "workbench:HSTECH:display_history:weighted-pe", "funding_source": "cash", "hard_cap": false
+    },
+    "other_cn": {"label": "其他中港权益", "group": "待调整", "target": 0, "frequency": "paused"}
+  }
+}

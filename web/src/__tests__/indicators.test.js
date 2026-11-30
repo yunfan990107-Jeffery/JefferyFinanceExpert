@@ -1,19 +1,24 @@
 import { expect, it } from 'vitest';
-import { calcMACD } from '../indicators';
+import { calcKDJ, calcMACD } from '../indicators';
+import { gapChecks, gapSample, sampleChecks, sampleCount } from './fixtures/indicator-parity.json';
 
-it('keeps the nine-period signal at seven when every DIF is seven', () => {
-  const bars = Array.from({ length: 45 }, (_, i) => ({ close: i + 1 }));
+const sample = Array.from({ length: sampleCount }, (_, i) => {
+  const close = 10 + i * i % 17 + i / 4;
+  return { close, high: close + 5, low: close - 1 };
+});
+
+it.each([[sample, sampleChecks], [gapSample, gapChecks]])('matches registered Python indicator values', (bars, checks) => {
   const { dif, dea, macd } = calcMACD(bars);
-  expect(dea.slice(0, 33)).toEqual(Array(33).fill(null));
-  for (let i = 33; i < bars.length; i++) {
-    expect(dif[i]).toBeCloseTo(7, 10);
-    expect(dea[i]).toBeCloseTo(7, 10);
-    expect(macd[i]).toBeCloseTo(0, 10);
+  const { k, d, j } = calcKDJ(bars);
+  for (const [index, ...expected] of checks) {
+    [dif, dea, macd, k, d, j].forEach((series, i) => {
+      if (expected[i] === null) expect(series[index]).toBeNull();
+      else expect(series[index]).toBeCloseTo(expected[i], 8);
+    });
   }
 });
 
-it.each([0, 1, 12, 25])('keeps a short chart of %i bars aligned while MACD warms up', count => {
-  const bars = Array.from({ length: count }, () => ({ close: 5 }));
-  const expected = Array(count).fill(null);
-  expect(calcMACD(bars)).toEqual({ dif: expected, dea: expected, macd: expected });
+it('returns aligned empty results when there are no bars', () => {
+  expect(calcMACD([])).toEqual({ dif: [], dea: [], macd: [] });
+  expect(calcKDJ([])).toEqual({ k: [], d: [], j: [] });
 });

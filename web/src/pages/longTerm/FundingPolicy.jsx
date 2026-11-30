@@ -12,8 +12,8 @@ export default function FundingPolicy({ assets, values, complete, policy }) {
   const stocks = ['yangtze',policy?.bank_asset].map(id=>assets.find(asset=>asset.id===id));
   return <details className="lt-execution-check lt-funding-policy">
     <summary>分配规则与集中度{weight!=null && ` · 中港归组 ${pct(weight)}${weight>target ? '，高于目标' : ''}`}</summary>
-    {policy?.confirmed_on && stocks.every(Boolean) && <p className="lt-helper">
-      {`已确认执行 · ${policy.confirmed_on}：${stocks.map(asset=>`${asset.label} ${asset.target}%`).join(' + ')}。`}
+    {(policy?.bank_confirmed_on ?? policy?.confirmed_on) && stocks.every(Boolean) && <p className="lt-helper">
+      {`已确认执行 · ${policy.bank_confirmed_on ?? policy.confirmed_on}：${stocks.map(asset=>`${asset.label} ${asset.target}%`).join(' + ')}。`}
     </p>}
     <p>超配资产暂停追加，低配资产按各自缺口分配，已预留资金也计入对应资产。中港合计不再作为买入门槛。</p>
     <p>长江电力、工商银行按各自目标缺口预留；达到复核后的单基线，再按 25% / 35% / 40% 分批，相邻两批至少隔 20 个该标的交易日。</p>

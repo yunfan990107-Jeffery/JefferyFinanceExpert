@@ -1,5 +1,6 @@
 from datetime import date
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -73,11 +74,13 @@ def test_confirmed_assets_keep_their_own_valuation_dates(tmp_path, monkeypatch):
 def test_due_date_and_allocation(tmp_path, monkeypatch):
     api = client(tmp_path, monkeypatch)
     url = "/api/long-term"
+    assert api.put(url + "/settings", json={"salary_amount":18000, "salary_day":31,
+        "bonus_amount":0, "bonus_month":2, "bonus_day":31}).status_code == 200
     assert api.put(url + "/snapshots/2026-11-20", json={"values": {"other_cn": 200000, "cash": 300000}}).status_code == 200
     assert api.put(url + "/flows/one", json={"date": "2026-11-30", "kind": "salary", "amount": 5000}).status_code == 200
     state = api.get(url).json()
     assert state["reminders"][0]["due"] == "2026-11-30"
-    assert state["reminders"][0]["remaining"] == 25000
+    assert state["reminders"][0]["remaining"] == 13000
     assert state["reminders"][0]["status"] == "due"
     amounts = api.get(url + "/allocation", params={"amount": "15000.03"}).json()["amounts"]
     assert round(sum(amounts.values()), 2) == 15000.03
@@ -241,7 +244,36 @@ def test_manager_reserves_confirmed_funding_once_and_reconciles_a_fill(tmp_path,
     assert manager["bought"] == 1000
     assert next(item for item in manager["pending"] if item["asset"] == "nasdaq")["amount"] == round(nasdaq["amount"] - 1000, 2)
     assert len([item for item in manager["calendar"] if item["type"] == "fill"]) == 1
+    plan = manager["plans"][0]
+    assert plan["policy_version"] and plan["policy_source"] == "confirmed"
+    assert plan["flow_id"] == "salary1"
+    settled = next(item for item in plan["assets"] if item["asset"] == "nasdaq")
+    assert settled["paid"] == 1000
+    assert round(settled["paid"] + settled["reserved"], 2) == settled["budget"]
+    assert round(sum(row["budget"] for row in plan["assets"]) + plan["kept"], 2) == plan["amount"]
     assert api.delete(url + "/flows/salary1").status_code == 409
+
+
+def test_schd_waiting_period_ends_in_review_not_a_buy(tmp_path, monkeypatch):
+    from datetime import date
+
+    api = client(tmp_path, monkeypatch)
+    url = "/api/long-term"
+    monkeypatch.setattr(long_term, "today", lambda: date(2026, 8, 30))
+    values = dict.fromkeys(long_term.ASSETS, 0)
+    values.update(cash=200000)
+    assert api.put(url + "/flows/salary1", json={"date":"2026-08-30", "kind":"salary",
+        "amount":20000, "available_for_planning":True}).status_code == 200
+    assert api.put(url + "/snapshots/2026-08-30", json={"values":values}).status_code == 200
+    assert api.post(url + "/manager/refresh").status_code == 200
+    monkeypatch.setattr(long_term, "today", lambda: date(2026, 11, 30))
+    assert api.put(url + "/snapshots/2026-11-30", json={"values":values}).status_code == 200
+    data = api.get(url).json()
+    rows = data["manager"]["pending"]
+    item = next(row for row in rows if row["asset"] == "us_dividend")
+    assert item["action"] == "review"
+    assert item["next_amount"] == 0
+    assert item["review_amount"] == item["amount"]
 
 
 def test_manager_shows_reported_pnl_without_fabricating_portfolio_returns(tmp_path, monkeypatch):
@@ -269,6 +301,7 @@ def test_fund_account_adds_to_existing_positions_without_creating_a_full_snapsho
     assert state["timeline"] == [] and state["summary"]["xirr"] is None
 
 
+@pytest.mark.skipif(not long_term.RESEARCH.is_file(), reason="本机缺少私有组合研究归档")
 def test_research_exposes_fixed_term_comparisons_from_the_archive(tmp_path, monkeypatch):
     api = client(tmp_path, monkeypatch)
     result = api.get("/api/long-term/research").json()

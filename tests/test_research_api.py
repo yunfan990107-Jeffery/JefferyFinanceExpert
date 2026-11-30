@@ -16,10 +16,17 @@ def test_stock_kline_uses_exchange_dates_to_build_weekly_and_monthly_bars(monkey
         {"date": "2026-02-06", "open": 13, "high": 16, "low": 12, "close": 14, "volume": 120},
         {"date": "2026-02-09", "open": 15, "high": 17, "low": 14, "close": 16, "volume": 200},
     ]
-    monkeypatch.setattr("api.main.data_fetcher.get_kline", lambda code, days: rows)
-    monkeypatch.setattr("api.main.data_fetcher.get_long_stock_kline", lambda code, calendar_days: rows)
+    from core import market_chart
+
+    monkeypatch.setattr(market_chart, "_read_quant", lambda *args: (
+        rows, None, market_chart.TradingCalendar(), None,
+    ))
     path = "/api/stock/kline/600000"
     assert client.get(path).json()["data"] == rows
+    quote = client.get(path).json()
+    assert quote["source"] == "quant.duckdb/raw_daily"
+    assert quote["as_of"] == rows[-1]["date"]
+    assert quote["adjustment"] == "unadjusted"
 
     jan = {"date": "2026-01-30", "open": 10, "high": 13, "low": 8, "close": 12, "volume": 250}
     feb = {"date": "2026-02-09", "open": 12, "high": 17, "low": 11, "close": 16, "volume": 400}
@@ -27,6 +34,14 @@ def test_stock_kline_uses_exchange_dates_to_build_weekly_and_monthly_bars(monkey
     feb_week = {"date": "2026-02-06", "open": 12, "high": 16, "low": 11, "close": 14, "volume": 200}
     assert client.get(path, params={"period": "week", "days": 2}).json()["data"] == [feb_week, rows[-1]]
     assert client.get(path, params={"period": "quarter"}).status_code == 422
+
+
+def test_health_keeps_website_probe_independent_of_market_status(monkeypatch):
+    market = {"source": {"status": "unavailable"}, "sync": {"status": "unknown"}}
+    monkeypatch.setattr("api.main.market_chart.market_health", lambda: market)
+    health = client.get("/api/health").json()
+    assert health["status"] == "ok"
+    assert health["market"] == market
 
 
 def make_job(status="queued", error=""):

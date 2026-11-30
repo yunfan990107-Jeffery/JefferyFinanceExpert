@@ -128,6 +128,12 @@ def refresh_manager(body: RefreshOptions | None = None):
     return get_state()
 
 
+@router.post("/manager/valuation/refresh")
+def refresh_manager_valuation():
+    long_term_hstech.refresh()
+    return get_state()
+
+
 @router.put('/manager/hstech/sales/{key}')
 def record_hstech_sale(key: Key, body: SaleReceipt):
     check_day(body.date)
